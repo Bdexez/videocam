@@ -1,0 +1,113 @@
+"""Ligne de commande : `videocam --help`."""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+from pathlib import Path
+
+import typer
+
+app = typer.Typer(help="videocam : vidéos YouTube -> shorts verticaux -> TikTok / Reels / Shorts",
+                  no_args_is_help=True)
+ConfigOpt = typer.Option("config.yaml", "--config", "-c", help="Config du worker (PC)")
+
+
+def _setup_logging(verbose: bool) -> None:
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "httpcore", "faster_whisper", "googleapiclient.discovery_cache"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+@app.command()
+def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
+    """Mode automatique : surveille les chaînes, produit les clips et les envoie au VPS en continu."""
+    from .config import load_worker_config
+    from .pipeline import Pipeline
+
+    _setup_logging(verbose)
+    Pipeline(load_worker_config(config)).run_forever()
+
+
+@app.command()
+def process(url: str, config: Path = ConfigOpt, lang: str = typer.Option(None, help="langue forcée (fr, en...)"),
+            force: bool = typer.Option(False, help="retraiter même si déjà fait"),
+            ship: bool = typer.Option(True, help="envoyer ensuite au VPS si configuré"),
+            verbose: bool = False) -> None:
+    """Traite une seule vidéo YouTube."""
+    from .config import load_worker_config
+    from .pipeline import Pipeline
+
+    _setup_logging(verbose)
+    pipe = Pipeline(load_worker_config(config))
+    outputs = pipe.process(url, lang=lang, force=force)
+    for out in outputs:
+        typer.echo(f"✔ {out}")
+    if ship and outputs:
+        typer.echo(f"{pipe.ship_pending()} clip(s) envoyé(s) au VPS")
+
+
+@app.command()
+def ship(config: Path = ConfigOpt, verbose: bool = False) -> None:
+    """Renvoie au VPS les clips pas encore transmis."""
+    from .config import load_worker_config
+    from .pipeline import Pipeline
+
+    _setup_logging(verbose)
+    typer.echo(f"{Pipeline(load_worker_config(config)).ship_pending()} clip(s) envoyé(s)")
+
+
+@app.command("auth-youtube")
+def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
+    """Connexion YouTube une fois, en local : affiche le refresh token à mettre sur le VPS."""
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    from .publisher.platforms import YOUTUBE_SCOPES
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_secrets), YOUTUBE_SCOPES)
+    creds = flow.run_local_server(port=0, access_type="offline", prompt="consent")
+    typer.echo("\nÀ mettre dans l'environnement du VPS :")
+    typer.echo(f"YOUTUBE_CLIENT_ID={creds.client_id}")
+    typer.echo(f"YOUTUBE_CLIENT_SECRET={creds.client_secret}")
+    typer.echo(f"YOUTUBE_REFRESH_TOKEN={creds.refresh_token}")
+
+
+@app.command()
+def publisher(config: Path = typer.Option("publisher.yaml", "--config", "-c"),
+              host: str = "127.0.0.1", port: int = 8080) -> None:
+    """Lance le service de publication (VPS)."""
+    import uvicorn
+
+    os.environ["VIDEOCAM_PUBLISHER_CONFIG"] = str(config)
+    uvicorn.run("videocam.publisher.server:app", host=host, port=port, proxy_headers=True)
+
+
+@app.command()
+def doctor(config: Path = ConfigOpt) -> None:
+    """Vérifie l'environnement du worker : ffmpeg, GPU, runtime JS pour yt-dlp, clés API."""
+    from .config import load_worker_config
+    from .render import detect_encoder
+    from .transcribe import _resolve_device
+
+    cfg = load_worker_config(config) if config.exists() else None
+    checks = {
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "ffprobe": bool(shutil.which("ffprobe")),
+        "runtime JS pour yt-dlp (deno ou node)": bool(shutil.which("deno") or shutil.which("node")),
+        "ANTHROPIC_API_KEY": bool(os.environ.get("ANTHROPIC_API_KEY")),
+    }
+    if cfg and cfg.shipper.vps_url:
+        checks[cfg.shipper.token_env] = bool(os.environ.get(cfg.shipper.token_env))
+    for name, ok in checks.items():
+        typer.echo(f"{'✔' if ok else '✘'} {name}")
+    typer.echo(f"• encodeur vidéo : {detect_encoder(cfg.render.encoder if cfg else 'auto')}")
+    if cfg:
+        device, compute = _resolve_device(cfg.transcribe)
+        typer.echo(f"• transcription : {cfg.transcribe.model} sur {device} ({compute})")
+        typer.echo(f"• chaînes surveillées : {len(cfg.sources.channels)}")
+
+
+if __name__ == "__main__":
+    app()

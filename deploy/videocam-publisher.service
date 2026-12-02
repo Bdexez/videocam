@@ -1,0 +1,15 @@
+# /etc/systemd/system/videocam-publisher.service
+[Unit]
+Description=videocam publisher
+After=network-online.target
+
+[Service]
+User=videocam
+WorkingDirectory=/opt/videocam
+EnvironmentFile=/opt/videocam/.env
+ExecStart=/opt/videocam/.venv/bin/videocam publisher --config publisher.yaml --host 127.0.0.1 --port 8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

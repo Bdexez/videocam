@@ -1,0 +1,48 @@
+# Config du worker (ton PC). Copie en config.yaml.
+# Secrets dans l'environnement : ANTHROPIC_API_KEY, VIDEOCAM_TOKEN
+
+workdir: ./data
+
+sources:
+  channels:
+    - url: https://www.youtube.com/@NomDeLaChaine
+      lang: fr            # optionnel : évite la détection de langue
+  poll_minutes: 30
+  max_videos_per_poll: 3
+  min_duration_s: 300
+  max_age_days: 7
+
+ingest:
+  max_height: 1080
+  prefer_avc: true
+  cookies_file: null      # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
+  keep_media: false
+
+transcribe:
+  model: large-v3-turbo
+  device: auto            # cuda si GPU NVIDIA détecté
+  batch_size: 16
+
+highlights:
+  model: claude-sonnet-5-5
+  max_clips: 5
+  min_score: 70
+  min_duration: 20
+  max_duration: 60
+  extra_instructions: ""  # ta ligne éditoriale, ex. « privilégie l'humour et les punchlines »
+
+render:
+  layout: auto            # auto = suivi de visage, sinon fond flouté
+  encoder: auto           # nvenc si dispo, sinon x264
+  quality: 20
+  hook_overlay: true
+  subtitles:
+    font: Montserrat
+    size: 82
+    uppercase: true
+    highlight_color: "#FFE600"
+    max_words: 3
+
+shipper:
+  vps_url: https://clips.mondomaine.fr
+  platforms: [youtube, tiktok, instagram]

@@ -1,0 +1,123 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from videocam.config import HighlightsConfig, PlatformSchedule, RenderConfig
+from videocam.highlights import parse_clips, refine_clips, select_highlights
+from videocam.models import Clip, Segment, Transcript, VideoMeta, Word
+from videocam.publisher.scheduling import next_slot, social_caption, youtube_texts
+from videocam.reframe import Sample, plan_crop
+from videocam.subtitles import ass_color, ass_time, build_ass, chunk_words, clip_words
+
+
+def make_transcript() -> Transcript:
+    text = ("Bonjour à tous. Aujourd'hui on parle d'un truc incroyable. Personne ne le sait mais "
+            "les chats dorment seize heures par jour. C'est fou non ? Bref, passons à la suite.")
+    words, t = [], 0.0
+    for w in text.split():
+        words.append(Word(t, t + 0.4, w))
+        t += 0.5
+    return Transcript("fr", t, [Segment(words[0].start, words[-1].end, text, words)])
+
+
+# ------------------------------------------------------------------ sous-titres
+
+def test_ass_helpers():
+    assert ass_color("#FFE600") == "&H0000E6FF"
+    assert ass_time(3725.456) == "1:02:05.46"
+
+
+def test_chunks_respect_limits_and_punctuation():
+    words = make_transcript().words
+    chunks = chunk_words(words, max_words=3, max_chars=22)
+    assert all(len(c) <= 3 for c in chunks)
+    assert chunks[0][-1].text == "tous."  # coupure sur la ponctuation
+
+
+def test_build_ass_highlights_each_word():
+    words = clip_words(make_transcript().words, 1.0, 6.0)
+    assert words[0].start >= 0
+    ass = build_ass(words, 5.0, RenderConfig(), hook="Tu savais ça ?")
+    dialogues = [l for l in ass.splitlines() if l.startswith("Dialogue: 0")]
+    assert len(dialogues) == len(words)
+    assert "TU SAVAIS ÇA ?" in ass
+
+
+# ------------------------------------------------------------------ sélection IA
+
+def test_refine_snaps_to_sentences_and_drops_overlaps():
+    tr = make_transcript()
+    cfg = HighlightsConfig(min_duration=5, max_duration=20, min_score=50)
+    raw = [
+        Clip(2.3, 10.2, "Les chats", "Personne ne le sait", "", ["chat"], 90, ""),
+        Clip(3.0, 12.0, "Doublon", "", "", [], 80, ""),        # chevauche le premier
+        Clip(0.0, 10.0, "Faible", "", "", [], 30, ""),         # sous le score minimum
+    ]
+    out = refine_clips(raw, tr, cfg)
+    assert [c.title for c in out] == ["Les chats"]
+    first_word = next(w for w in tr.words if w.start >= out[0].start)
+    assert first_word.text == "Aujourd'hui"           # recalé sur le début de phrase
+    assert 10.4 <= out[0].end < 10.5                    # « ...jour. » inclus, mot suivant exclu
+
+
+def test_parse_clips_tolerates_surrounding_text():
+    clips = parse_clips('voici : {"clips": [{"start": 1, "end": 9, "title": "t", "hook": "h", '
+                        '"description": "d", "hashtags": ["a"], "score": 80, "reason": "r"}]}')
+    assert len(clips) == 1 and clips[0].score == 80
+
+
+class FakeClient:
+    class _Msgs:
+        def create(self, **kwargs):
+            assert kwargs["output_config"]["format"]["type"] == "json_schema"
+            assert "Transcript:" in kwargs["messages"][0]["content"]
+            block = type("B", (), {"type": "text", "text": '{"clips": [{"start": 2.3, "end": 17.2, '
+                       '"title": "Les chats", "hook": "Personne ne le sait", "description": "d", '
+                       '"hashtags": ["#chat"], "score": 88, "reason": "r"}]}'})
+            return type("R", (), {"content": [block]})
+
+    messages = _Msgs()
+
+
+def test_select_highlights_with_fake_api():
+    meta = VideoMeta("id", "https://youtu.be/id", "Titre", "Chaîne", "", 60.0,
+                     heatmap=[{"start_time": 5, "end_time": 8, "value": 1.0}])
+    clips = select_highlights(meta, make_transcript(), HighlightsConfig(min_duration=5, max_duration=20),
+                              client=FakeClient())
+    assert len(clips) == 1 and clips[0].hashtags == ["chat"]
+
+
+# ------------------------------------------------------------------ recadrage
+
+def test_plan_crop_holds_then_jumps():
+    samples = [Sample(i / 3, 500.0 if i < 15 else 1400.0) for i in range(30)]
+    samples[3] = Sample(1.0, None)                       # visage perdu un instant
+    samples[7] = Sample(7 / 3, 560.0)                     # petit mouvement dans la zone morte
+    plan = plan_crop(samples, 1920, 1080)
+    assert plan.layout == "crop" and plan.crop_w == 608
+    assert len(plan.keyframes) == 2
+    assert plan.keyframes[1][0] == 5.0
+
+
+def test_plan_crop_falls_back_to_blur_without_faces():
+    plan = plan_crop([Sample(i / 3, None) for i in range(10)], 1920, 1080)
+    assert plan.layout == "blur"
+
+
+# ------------------------------------------------------------------ planification
+
+def test_next_slot_respects_slots_and_daily_cap():
+    tz = "Europe/Paris"
+    sched = PlatformSchedule(slots=["12:30", "18:00"], max_per_day=1)
+    now = datetime(2026, 12, 2, 10, 0, tzinfo=ZoneInfo(tz))
+    first = next_slot(sched, [], tz, now=now)
+    assert datetime.fromtimestamp(first, ZoneInfo(tz)).strftime("%d %H:%M") == "02 12:30"
+    second = next_slot(sched, [first], tz, now=now)       # plafond 1/jour -> lendemain
+    assert datetime.fromtimestamp(second, ZoneInfo(tz)).strftime("%d %H:%M") == "03 12:30"
+
+
+def test_captions():
+    meta = {"title": "Un <titre>", "description": "desc", "hashtags": ["chat", "fun"],
+            "source_url": "https://youtube.com/watch?v=x", "source_channel": "Chaîne"}
+    title, desc, tags = youtube_texts(meta, True, True)
+    assert title == "Un titre #Shorts" and "Source : Chaîne" in desc and tags == ["chat", "fun"]
+    assert social_caption(meta, False).count("#") == 2

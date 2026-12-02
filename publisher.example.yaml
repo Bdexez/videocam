@@ -1,0 +1,31 @@
+# Config du publisher (VPS). Copie en publisher.yaml.
+# Secrets dans l'environnement :
+#   VIDEOCAM_TOKEN                                         (jeton partagé avec le PC)
+#   YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN
+#   TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET
+#   INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET
+
+data_dir: ./publisher-data
+public_base_url: https://clips.mondomaine.fr   # HTTPS obligatoire (Instagram télécharge les vidéos ici)
+timezone: Europe/Paris
+poll_seconds: 60
+max_attempts: 5
+credit_source: true
+
+youtube:
+  enabled: true
+  privacy: public
+  slots: ["12:30", "18:00", "21:00"]
+  max_per_day: 3
+
+tiktok:
+  enabled: true
+  privacy_level: SELF_ONLY    # seul niveau accepté tant que l'app n'a pas passé l'audit TikTok
+  slots: ["12:00", "19:00", "22:00"]
+  max_per_day: 3
+
+instagram:
+  enabled: true
+  api_version: v25.0
+  slots: ["13:00", "18:30", "21:30"]
+  max_per_day: 3
