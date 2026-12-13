@@ -166,24 +166,55 @@ def publisher(config: Path = typer.Option("publisher.yaml", "--config", "-c"),
     uvicorn.run("videocam.publisher.server:app", host=host, port=port, proxy_headers=True)
 
 
+def _check_font(font_name: str) -> bool | None:
+    """Vérifie la présence d'une police via fc-list (None si fc-list absent)."""
+    import subprocess
+
+    if not shutil.which("fc-list"):
+        return None
+    proc = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    wanted = font_name.strip().lower()
+    families = {fam.strip().lower() for line in proc.stdout.splitlines() for fam in line.split(",")}
+    return wanted in families
+
+
+def _disk_free_gb(path: Path) -> float:
+    target = path
+    while not target.exists() and target.parent != target:
+        target = target.parent
+    usage = shutil.disk_usage(target)
+    return usage.free / (1024 ** 3)
+
+
 @app.command()
 def doctor(config: Path = ConfigOpt) -> None:
-    """Vérifie l'environnement du worker : ffmpeg, GPU, runtime JS pour yt-dlp, clés API."""
+    """Vérifie l'environnement du worker : ffmpeg, GPU, runtime JS, police, espace disque, clés API."""
     from .config import load_worker_config
     from .render import detect_encoder
     from .transcribe import _resolve_device
 
     cfg = load_worker_config(config) if config.exists() else None
+    font_name = cfg.render.subtitles.font if cfg else "Montserrat"
+    font_ok = _check_font(font_name)
     checks = {
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "ffprobe": bool(shutil.which("ffprobe")),
         "runtime JS pour yt-dlp (deno ou node)": bool(shutil.which("deno") or shutil.which("node")),
         "ANTHROPIC_API_KEY": bool(os.environ.get("ANTHROPIC_API_KEY")),
     }
+    if font_ok is not None:
+        checks[f"police sous-titres ({font_name})"] = font_ok
     if cfg and cfg.shipper.vps_url:
         checks[cfg.shipper.token_env] = bool(os.environ.get(cfg.shipper.token_env))
     for name, ok in checks.items():
         typer.echo(f"{'✔' if ok else '✘'} {name}")
+    workdir = cfg.workdir if cfg else Path(".")
+    free_gb = _disk_free_gb(workdir)
+    disk_ok = free_gb >= 5.0
+    typer.echo(f"{'✔' if disk_ok else '✘'} espace disque libre ({workdir}) : {free_gb:.1f} Go"
+               + ("" if disk_ok else " (< 5 Go recommandés)"))
     typer.echo(f"• encodeur vidéo : {detect_encoder(cfg.render.encoder if cfg else 'auto')}")
     if cfg:
         device, compute = _resolve_device(cfg.transcribe)

@@ -7,11 +7,27 @@ Les secrets ne sont jamais dans le YAML : ils viennent des variables d'environne
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _check_hhmm(value: str) -> str:
+    if not HHMM_RE.match(value):
+        raise ValueError(f"format horaire HH:MM attendu (00:00–23:59), reçu : {value!r}")
+    return value
+
+
+def _check_hex_color(value: str) -> str:
+    if not HEX_COLOR_RE.match(value):
+        raise ValueError(f"couleur hexadécimale #RRGGBB attendue, reçu : {value!r}")
+    return value
 
 
 class SourceOptions(BaseModel):
@@ -39,31 +55,37 @@ class LocalSource(SourceOptions):
 class SourcesConfig(BaseModel):
     channels: list[Channel] = Field(default_factory=list)
     local_dirs: list[LocalSource] = Field(default_factory=list)
-    poll_minutes: int = 30
-    max_videos_per_poll: int = 3          # par chaîne
-    min_duration_s: int = 300             # ignore les vidéos trop courtes (déjà des shorts, etc.)
-    max_duration_s: int = 4 * 3600
-    max_age_days: int = 7                 # ne remonte pas tout l'historique de la chaîne
-    max_attempts: int = 3                 # nouvelles tentatives sur une vidéo en échec
+    poll_minutes: int = Field(default=30, ge=1)
+    max_videos_per_poll: int = Field(default=3, ge=1)
+    min_duration_s: int = Field(default=300, ge=0)
+    max_duration_s: int = Field(default=4 * 3600, ge=1)
+    max_age_days: int = Field(default=7, ge=1)
+    max_attempts: int = Field(default=3, ge=1)
+
+    @model_validator(mode="after")
+    def _check_duration_bounds(self) -> "SourcesConfig":
+        if self.min_duration_s >= self.max_duration_s:
+            raise ValueError("sources.min_duration_s doit être strictement inférieur à max_duration_s")
+        return self
 
 
 class IngestConfig(BaseModel):
-    max_height: int = 1080
+    max_height: int = Field(default=1080, ge=144)
     prefer_avc: bool = True               # H.264 se décode beaucoup plus vite que l'AV1/VP9
     cookies_file: str | None = None       # cookies.txt exporté du navigateur si YouTube bloque
     keep_media: bool = False              # supprime les vidéos sources après rendu
     # "sections" : ne télécharge que les passages retenus (+ marge) ; "full" : vidéo entière ;
     # "auto" : sections si les clips couvrent moins de `sections_max_ratio` de la vidéo.
     download_mode: Literal["auto", "sections", "full"] = "auto"
-    sections_max_ratio: float = 0.35
-    section_padding_s: float = 2.0
+    sections_max_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
+    section_padding_s: float = Field(default=2.0, ge=0.0)
 
 
 class TranscribeConfig(BaseModel):
     model: str = "large-v3-turbo"
     device: Literal["auto", "cuda", "cpu"] = "auto"
     compute_type: str = "auto"            # float16 sur GPU, int8 sur CPU
-    batch_size: int = 16
+    batch_size: int = Field(default=16, ge=1)
     vad_filter: bool = True
 
 
@@ -71,44 +93,55 @@ class HighlightsConfig(BaseModel):
     model: str = "claude-sonnet-5-5"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     fallbacks: bool = True                # repli côté serveur sur un autre modèle en cas de refus
-    max_clips: int = 8                    # plafond absolu par vidéo
-    minutes_per_clip: float = 2.5         # au plus 1 clip par 2,5 min de vidéo (évite de forcer du remplissage)
-    min_score: int = 70                   # 0-100, score de potentiel viral donné par le modèle
-    min_duration: float = 20.0
-    max_duration: float = 60.0
+    max_clips: int = Field(default=8, ge=1)
+    minutes_per_clip: float = Field(default=2.5, ge=0.0)
+    min_score: int = Field(default=70, ge=0, le=100)
+    min_duration: float = Field(default=20.0, gt=0.0)
+    max_duration: float = Field(default=60.0, gt=0.0)
     language_hint: str | None = None      # langue des titres/descriptions générés ; None = celle de la vidéo
     extra_instructions: str = ""          # ligne éditoriale de ton compte
+
+    @model_validator(mode="after")
+    def _check_duration_bounds(self) -> "HighlightsConfig":
+        if self.min_duration >= self.max_duration:
+            raise ValueError("highlights.min_duration doit être strictement inférieur à max_duration")
+        return self
 
 
 class SubtitleStyle(BaseModel):
     font: str = "Montserrat"
-    size: int = 82
+    size: int = Field(default=82, ge=8)
     bold: bool = True
     uppercase: bool = True
     color: str = "#FFFFFF"
     highlight_color: str = "#FFE600"
     outline_color: str = "#000000"
-    outline: int = 7
-    max_words: int = 3
-    max_chars: int = 22
-    margin_v: int = 560                   # distance depuis le bas (évite l'UI TikTok/Reels)
+    outline: int = Field(default=7, ge=0)
+    max_words: int = Field(default=3, ge=1)
+    max_chars: int = Field(default=22, ge=1)
+    margin_v: int = Field(default=560, ge=0)
+
+    @field_validator("color", "highlight_color", "outline_color")
+    @classmethod
+    def _validate_color(cls, value: str) -> str:
+        return _check_hex_color(value)
 
 
 class RenderConfig(BaseModel):
-    width: int = 1080
-    height: int = 1920
-    fps: int = 30
+    width: int = Field(default=1080, ge=64)
+    height: int = Field(default=1920, ge=64)
+    fps: int = Field(default=30, ge=1, le=120)
     # auto : suivi de visage, « split » si deux intervenants côte à côte, sinon fond flouté
     layout: Literal["auto", "crop", "split", "blur"] = "auto"
     allow_split: bool = True              # autorise le split haut/bas en mode auto
     encoder: Literal["auto", "nvenc", "x264"] = "auto"
-    quality: int = 20                     # CRF (x264) / CQ (NVENC)
-    loudness_lufs: float = -14.0
+    quality: int = Field(default=20, ge=0, le=51)
+    loudness_lufs: float = Field(default=-14.0, ge=-50.0, le=0.0)
     subtitles: SubtitleStyle = Field(default_factory=SubtitleStyle)
     hook_overlay: bool = True
-    hook_seconds: float = 3.0
-    face_sample_fps: float = 3.0
-    workers: int = 2                      # clips rendus en parallèle (NVENC grand public : ≤ 5 sessions)
+    hook_seconds: float = Field(default=3.0, ge=0.0)
+    face_sample_fps: float = Field(default=3.0, gt=0.0)
+    workers: int = Field(default=2, ge=1)
 
 
 class ShipperConfig(BaseModel):
@@ -120,7 +153,7 @@ class ShipperConfig(BaseModel):
     platforms: list[str] | None = None    # ancien nom de `accounts`, conservé pour compatibilité
     # Contre-pression : on ne lance pas de nouvelle vidéo si la file du VPS couvre déjà
     # plus de `max_backlog_days` jours de publications. 0 = désactivé.
-    max_backlog_days: float = 4.0
+    max_backlog_days: float = Field(default=4.0, ge=0.0)
 
     def targets(self, override: list[str] | None = None) -> list[str]:
         return list(override if override is not None else (self.accounts or self.platforms or []))
@@ -146,9 +179,19 @@ class PlatformSchedule(BaseModel):
     # Créneaux explicites (heure locale). Vide = `max_per_day` créneaux répartis dans `window`.
     slots: list[str] = Field(default_factory=list)
     window: tuple[str, str] = ("09:00", "23:00")
-    max_per_day: int = 3
-    min_gap_minutes: int = 45             # écart minimal entre deux publications du compte
-    grace_minutes: int = 180              # un créneau manqué (VPS éteint...) reste rattrapable ce temps-là
+    max_per_day: int = Field(default=3, ge=0)
+    min_gap_minutes: int = Field(default=45, ge=0)
+    grace_minutes: int = Field(default=180, ge=0)
+
+    @field_validator("slots")
+    @classmethod
+    def _validate_slots(cls, values: list[str]) -> list[str]:
+        return [_check_hhmm(v) for v in values]
+
+    @field_validator("window")
+    @classmethod
+    def _validate_window(cls, values: tuple[str, str]) -> tuple[str, str]:
+        return (_check_hhmm(values[0]), _check_hhmm(values[1]))
 
 
 class AccountConfig(PlatformSchedule):
@@ -158,7 +201,7 @@ class AccountConfig(PlatformSchedule):
     platform: Literal["youtube", "tiktok", "instagram"]
     timezone: str | None = None           # None = celui du publisher
     languages: list[str] | None = None    # ne publie que les clips dans ces langues (None = toutes)
-    max_age_days: float = 14              # un clip plus vieux n'est plus publié sur ce compte
+    max_age_days: float = Field(default=14, gt=0.0)
     credit_source: bool | None = None     # None = réglage global
     caption_suffix: str = ""              # ajouté aux légendes (hashtags fixes, appel à l'action...)
     # YouTube
@@ -201,16 +244,16 @@ class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
     public_base_url: str = "https://clips.example.com"  # URL HTTPS publique du VPS (Instagram télécharge depuis là)
     timezone: str = "Europe/Paris"
-    poll_seconds: int = 30
-    max_attempts: int = 5
+    poll_seconds: int = Field(default=30, ge=1)
+    max_attempts: int = Field(default=5, ge=1)
     credit_source: bool = True            # ajoute "Source : <chaîne> <url>" dans la description
-    freshness_half_life_hours: float = 48  # priorité = score x 0,5^(âge / demi-vie)
+    freshness_half_life_hours: float = Field(default=48, ge=0.0)
     # Un même clip n'est publié que sur UN compte par plateforme (le moins chargé) : évite le
     # contenu dupliqué entre tes comptes, que les plateformes pénalisent.
     one_account_per_platform: bool = True
-    max_upload_mb: int = 512              # taille maximale acceptée sur POST /api/clips
-    media_url_ttl_seconds: int = 3600     # durée de validité des URLs signées /media/<fichier>
-    session_ttl_seconds: int = 7 * 86400  # durée de validité du cookie de session dashboard/OAuth
+    max_upload_mb: int = Field(default=512, ge=1)
+    media_url_ttl_seconds: int = Field(default=3600, ge=60)
+    session_ttl_seconds: int = Field(default=7 * 86400, ge=60)
     tokens_key_env: str = "VIDEOCAM_TOKENS_KEY"  # clé optionnelle de chiffrement des jetons OAuth au repos
     accounts: list[AccountConfig] = Field(default_factory=list)
     youtube: YouTubePublish | None = None

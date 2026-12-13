@@ -9,6 +9,7 @@ import json
 import logging
 import shutil
 import subprocess
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -46,39 +47,97 @@ def encoder_args(encoder: str, quality: int, fps: int) -> list[str]:
     return ["-c:v", "libx264", "-preset", "faster", "-crf", str(quality), *common]
 
 
-def probe(video: Path) -> tuple[int, int]:
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
+
+
+@dataclass
+class VideoInfo:
+    width: int
+    height: int
+    has_audio: bool = True
+    is_hdr: bool = False
+    color_transfer: str | None = None
+    color_primaries: str | None = None
+    pix_fmt: str | None = None
+
+
+def probe_video(video: Path) -> VideoInfo:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "json", str(video)], capture_output=True, text=True, check=True,
+        ["ffprobe", "-v", "error",
+         "-show_entries", "stream=codec_type,width,height,pix_fmt,color_transfer,color_primaries",
+         "-of", "json", str(video)],
+        capture_output=True, text=True, check=True,
     ).stdout
-    s = json.loads(out)["streams"][0]
-    return int(s["width"]), int(s["height"])
+    streams = json.loads(out).get("streams") or []
+    vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if vstream is None:
+        raise RuntimeError(f"aucune piste vidéo trouvée dans {video}")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    transfer = (vstream.get("color_transfer") or "").lower() or None
+    primaries = (vstream.get("color_primaries") or "").lower() or None
+    pix_fmt = (vstream.get("pix_fmt") or "").lower() or None
+    is_hdr = (
+        transfer in HDR_TRANSFERS
+        or primaries == "bt2020"
+        or bool(pix_fmt and any(tag in pix_fmt for tag in ("10le", "10be", "12le", "12be", "p010")))
+    )
+    return VideoInfo(
+        width=int(vstream["width"]),
+        height=int(vstream["height"]),
+        has_audio=has_audio,
+        is_hdr=is_hdr,
+        color_transfer=transfer,
+        color_primaries=primaries,
+        pix_fmt=pix_fmt,
+    )
 
 
-def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None) -> str:
+def probe(video: Path) -> tuple[int, int]:
+    info = probe_video(video)
+    return info.width, info.height
+
+
+def hdr_to_sdr_filter(info: VideoInfo) -> str:
+    """Conversion HDR (PQ / HLG / BT.2020 10-bit) -> SDR BT.709 (requis notamment par Instagram Reels)."""
+    if not info.is_hdr:
+        return ""
+    if info.color_transfer in HDR_TRANSFERS:
+        tin = info.color_transfer
+        pin = info.color_primaries or "bt2020"
+        return (f"zscale=tin={tin}:pin={pin}:min=bt2020nc:t=linear:npl=100,"
+                "format=gbrpf32le,zscale=p=bt709,"
+                "tonemap=tonemap=hable:desat=0,"
+                "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    return "zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
+
+
+def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None,
+                 hdr_filter: str = "") -> str:
     W, H, fps = cfg.width, cfg.height, cfg.fps
+    prefix = f"[0:v]{hdr_filter}[src];" if hdr_filter else ""
+    vin = "[src]" if hdr_filter else "[0:v]"
     if plan.layout == "crop":
         x0 = plan.keyframes[0][1]
         send = f"sendcmd=f={cmd_name}," if cmd_name else ""
-        chain = (f"[0:v]{send}crop@cam=w={plan.crop_w}:h={plan.crop_h}:x={x0}:y=0,"
+        chain = (f"{vin}{send}crop@cam=w={plan.crop_w}:h={plan.crop_h}:x={x0}:y=0,"
                  f"scale={W}:{H}:flags=lanczos,setsar=1")
     elif plan.layout == "split":
         half = H // 2
         (x1, y1, w1, h1), (x2, y2, w2, h2) = plan.regions
-        chain = (f"[0:v]split=2[s0][s1];"
+        chain = (f"{vin}split=2[s0][s1];"
                  f"[s0]crop={w1}:{h1}:{x1}:{y1},scale={W}:{half}:flags=lanczos,setsar=1[top];"
                  f"[s1]crop={w2}:{h2}:{x2}:{y2},scale={W}:{H - half}:flags=lanczos,setsar=1[bot];"
                  f"[top][bot]vstack=inputs=2,setsar=1")
     elif plan.layout == "fit":
-        chain = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+        chain = (f"{vin}scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1")
     else:  # blur : vidéo entière au centre, fond = même vidéo agrandie et floutée
-        chain = (f"[0:v]split=2[bgsrc][fgsrc];"
+        chain = (f"{vin}split=2[bgsrc][fgsrc];"
                  f"[bgsrc]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,crop={W // 4}:{H // 4},"
                  f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.08[bg];"
                  f"[fgsrc]scale={W}:-2:flags=lanczos[fg];"
                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{H // 16},setsar=1")
-    return f"{chain},fps={fps},ass={ass_name}[v]"
+    return f"{prefix}{chain},fps={fps},ass={ass_name}[v]"
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
@@ -89,7 +148,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
-    src_w, src_h = probe(video)
+    info = probe_video(video)
+    src_w, src_h = info.width, info.height
     duration = clip.end - clip.start
     local_start = max(0.0, clip.start - offset)
 
@@ -97,7 +157,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         samples = []
     else:
         model = ensure_face_model(models_dir)
-        samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps)
+        samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
+                              src_size=(src_w, src_h))
     plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split)
 
     stem = out.stem
@@ -112,15 +173,25 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
 
     encoder = detect_encoder(cfg.encoder)
     tmp_out = work_dir / f"{stem}.tmp.mp4"
+    hdr_flt = hdr_to_sdr_filter(info)
+    vfilter = video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt)
+    filter_complex = vfilter
+    maps = ["-map", "[v]"]
+    audio_args: list[str] = []
+    if info.has_audio:
+        filter_complex += f";[0:a]loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]"
+        maps += ["-map", "[a]"]
+        audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    color_args = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if info.is_hdr else []
+
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-ss", f"{local_start:.3f}", "-t", f"{duration:.3f}", "-i", str(video.resolve()),
-        "-filter_complex",
-        video_filter(plan, cfg, ass_name, cmd_name)
-        + f";[0:a]loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]",
-        "-map", "[v]", "-map", "[a]",
+        "-filter_complex", filter_complex,
+        *maps,
         *encoder_args(encoder, cfg.quality, cfg.fps),
-        "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+        *color_args,
+        *audio_args,
         "-movflags", "+faststart", str(tmp_out.resolve()),
     ]
     try:
@@ -131,6 +202,7 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
             if name:
                 (work_dir / name).unlink(missing_ok=True)
         tmp_out.unlink(missing_ok=True)
-    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s)", out.name, plan.layout, duration,
-             plan.face_ratio * 100, encoder)
+    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s)", out.name, plan.layout, duration,
+             plan.face_ratio * 100, encoder, ", HDR->SDR" if info.is_hdr else "",
+             ", sans audio" if not info.has_audio else "")
     return plan

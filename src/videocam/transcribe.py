@@ -41,10 +41,21 @@ def _load_model(model_name: str, device: str, compute_type: str, batched: bool):
     return BatchedInferencePipeline(model=model) if batched else model
 
 
+def _cache_meta(cfg: TranscribeConfig, language: str | None) -> dict:
+    return {"model": cfg.model, "language": language, "vad_filter": cfg.vad_filter}
+
+
 def transcribe(audio: Path, cfg: TranscribeConfig, language: str | None = None,
                cache: Path | None = None) -> Transcript:
+    expected_meta = _cache_meta(cfg, language)
     if cache and cache.exists():
-        return Transcript.from_dict(json.loads(cache.read_text(encoding="utf-8")))
+        try:
+            payload = json.loads(cache.read_text(encoding="utf-8"))
+            if payload.get("_meta") == expected_meta:
+                return Transcript.from_dict(payload)
+            log.info("cache de transcription invalidé (modèle/langue modifié) : %s", cache.name)
+        except (ValueError, KeyError):
+            log.warning("cache de transcription illisible, recalcul : %s", cache.name)
 
     device, compute = _resolve_device(cfg)
     batched = cfg.batch_size > 1
@@ -73,5 +84,6 @@ def transcribe(audio: Path, cfg: TranscribeConfig, language: str | None = None,
     log.info("transcription : %d segments, langue=%s", len(segments), info.language)
     if cache:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(transcript.to_dict(), ensure_ascii=False), encoding="utf-8")
+        payload = {"_meta": expected_meta, **transcript.to_dict()}
+        cache.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return transcript

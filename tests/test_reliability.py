@@ -133,3 +133,87 @@ def test_download_sections_cleans_up_partial_files(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="network drop"):
         ingest.download_sections(meta, [(10.0, 40.0)], out_dir, IngestConfig())
     assert list(out_dir.glob("vid123.video.*")) == []
+
+
+def test_transcribe_cache_invalidates_on_model_or_language_change(tmp_path, monkeypatch):
+    from videocam import transcribe as tr_mod
+    from videocam.config import TranscribeConfig
+
+    calls: list[tuple[str, str | None]] = []
+
+    class FakeModel:
+        def __init__(self, name):
+            self.name = name
+
+        def transcribe(self, path, **kwargs):
+            calls.append((self.name, kwargs.get("language")))
+            w = type("W", (), {"start": 0.0, "end": 0.5, "word": "bonjour"})()
+            seg = type("S", (), {"start": 0.0, "end": 0.5, "text": "bonjour", "words": [w]})()
+            info = type("I", (), {"language": kwargs.get("language") or "fr", "duration": 1.0})()
+            return [seg], info
+
+    monkeypatch.setattr(tr_mod, "_resolve_device", lambda cfg: ("cpu", "int8"))
+    monkeypatch.setattr(tr_mod, "_load_model", lambda name, d, c, b: FakeModel(name))
+
+    audio = tmp_path / "a.m4a"
+    audio.write_bytes(b"fake")
+    cache = tmp_path / "cache.json"
+
+    cfg1 = TranscribeConfig(model="large-v3-turbo")
+    tr_mod.transcribe(audio, cfg1, language="fr", cache=cache)
+    assert len(calls) == 1
+    # Même config -> hit cache
+    tr_mod.transcribe(audio, cfg1, language="fr", cache=cache)
+    assert len(calls) == 1
+    # Changement de langue -> invalidation
+    tr_mod.transcribe(audio, cfg1, language="en", cache=cache)
+    assert len(calls) == 2
+    # Changement de modèle -> invalidation
+    cfg2 = TranscribeConfig(model="medium")
+    tr_mod.transcribe(audio, cfg2, language="en", cache=cache)
+    assert len(calls) == 3
+
+
+def test_config_validation_rejects_invalid_values():
+    from pydantic import ValidationError
+
+    from videocam.config import HighlightsConfig, PlatformSchedule, RenderConfig, SourcesConfig, SubtitleStyle
+
+    # HH:MM invalides
+    for bad in ("25:00", "9:00", "12:60", "midi"):
+        with pytest.raises(ValidationError):
+            PlatformSchedule(slots=[bad])
+        with pytest.raises(ValidationError):
+            PlatformSchedule(window=(bad, "23:00"))
+    # Couleurs #RRGGBB invalides
+    for bad_col in ("#FFF", "yellow", "#GGGGGG", "FFE600"):
+        with pytest.raises(ValidationError):
+            SubtitleStyle(color=bad_col)
+        with pytest.raises(ValidationError):
+            SubtitleStyle(highlight_color=bad_col)
+    # min_duration >= max_duration
+    with pytest.raises(ValidationError):
+        HighlightsConfig(min_duration=60.0, max_duration=60.0)
+    with pytest.raises(ValidationError):
+        HighlightsConfig(min_duration=70.0, max_duration=30.0)
+    with pytest.raises(ValidationError):
+        SourcesConfig(min_duration_s=500, max_duration_s=300)
+    # Bornes numériques
+    with pytest.raises(ValidationError):
+        HighlightsConfig(min_score=105)
+    with pytest.raises(ValidationError):
+        RenderConfig(workers=0)
+    with pytest.raises(ValidationError):
+        RenderConfig(quality=60)
+
+
+def test_doctor_checks_font_and_disk_space(tmp_path):
+    from typer.testing import CliRunner
+
+    from videocam.cli import app
+
+    res = CliRunner().invoke(app, ["doctor", "--config", str(tmp_path / "missing.yaml")])
+    assert res.exit_code == 0, res.output
+    assert "espace disque libre" in res.output
+    assert "police sous-titres (Montserrat)" in res.output
+

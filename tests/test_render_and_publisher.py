@@ -35,15 +35,20 @@ def test_render_vertical_clip(source_video, tmp_path, monkeypatch, layout):
     from videocam import reframe, render
 
     a, b = reframe.Face(250, 300, 90, 110), reframe.Face(1050, 320, 85, 105)
+    captured_src_size = []
     monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
-    monkeypatch.setattr(render, "track_faces", lambda v, s, e, m, f: [
-        reframe.Sample(i / f, 300.0 if i < 9 else 900.0, [a, b] if layout == "split" else [])
-        for i in range(int((e - s) * f))])
+    monkeypatch.setattr(render, "track_faces", lambda v, s, e, m, f, src_size=None: (
+        captured_src_size.append(src_size) or [
+            reframe.Sample(i / f, 300.0 if i < 9 else 900.0, [a, b] if layout == "split" else [])
+            for i in range(int((e - s) * f))
+        ]))
     words = [Word(2.2 + i * 0.4, 2.5 + i * 0.4, w) for i, w in enumerate("un test de rendu vertical".split())]
     clip = Clip(2.0, 8.0, "t", "Accroche", "", [], 90, "")
     out = tmp_path / f"{layout}.mp4"
     plan = render.render_clip(source_video, clip, words, out, RenderConfig(layout=layout, encoder="x264"),
                               tmp_path / "work", tmp_path / "models")
+    if layout != "blur":
+        assert captured_src_size == [(1280, 720)]
     info = _probe(out)
     video = next(s for s in info["streams"] if s["codec_type"] == "video")
     assert (video["width"], video["height"]) == (1080, 1920)
@@ -62,6 +67,50 @@ def test_iter_frames_samples_at_requested_rate(source_video):
 
     frames = list(iter_frames(source_video, 2.0, 3.0, 3.0, 320, 180))
     assert 8 <= len(frames) <= 10 and frames[0].shape == (180, 320, 3)
+
+
+@needs_ffmpeg
+def test_render_video_without_audio(tmp_path, monkeypatch):
+    from videocam import render
+
+    silent_src = tmp_path / "no_audio.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-an", str(silent_src)], check=True)
+    info = render.probe_video(silent_src)
+    assert info.has_audio is False and info.is_hdr is False
+    monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
+    out = tmp_path / "out_silent.mp4"
+    clip = Clip(0.5, 3.5, "Sans audio", "", "", [], 85, "")
+    render.render_clip(silent_src, clip, [], out, RenderConfig(layout="blur", encoder="x264"),
+                       tmp_path / "work", tmp_path / "models")
+    out_info = render.probe_video(out)
+    assert (out_info.width, out_info.height) == (1080, 1920)
+    assert out_info.has_audio is False
+
+
+@needs_ffmpeg
+def test_render_hdr_converts_to_sdr(tmp_path, monkeypatch):
+    from videocam import render
+
+    hdr_src = tmp_path / "hdr.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=3",
+                    "-f", "lavfi", "-i", "sine=frequency=440:d=3",
+                    "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-x264-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+                    "-c:a", "aac", "-shortest", str(hdr_src)], check=True)
+    info = render.probe_video(hdr_src)
+    assert info.is_hdr is True and info.color_transfer == "smpte2084"
+    monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
+    out = tmp_path / "out_sdr.mp4"
+    clip = Clip(0.2, 2.2, "HDR", "", "", [], 85, "")
+    render.render_clip(hdr_src, clip, [], out, RenderConfig(layout="blur", encoder="x264"),
+                       tmp_path / "work", tmp_path / "models")
+    out_info = render.probe_video(out)
+    assert (out_info.width, out_info.height) == (1080, 1920)
+    assert out_info.is_hdr is False and out_info.pix_fmt == "yuv420p"
 
 
 @needs_ffmpeg
