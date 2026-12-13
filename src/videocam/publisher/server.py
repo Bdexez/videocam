@@ -156,6 +156,11 @@ class Publisher:
             fut = self._inflight.get(account.name)
             if fut is not None and not fut.done():
                 continue
+            if fut is not None and fut.exception() is not None:
+                # run_job capture déjà les erreurs de publication : ici c'est un bug ou la base qui a lâché.
+                log.error("thread de publication de %s planté : %r", account.name, fut.exception())
+                self.store.reset_running(account.name)
+                self._inflight.pop(account.name, None)
             if (self.store.account_state(account.name)["paused_until"] or 0) > now:
                 continue
             expired = self.store.expire_old(account.name, now - account.max_age_days * 86400)

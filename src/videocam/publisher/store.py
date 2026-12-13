@@ -202,9 +202,13 @@ class Store:
         rows = self._all("SELECT MAX(published_at) AS t FROM jobs WHERE account=? AND status='done'", (account,))
         return rows[0]["t"] if rows else None
 
-    def reset_running(self) -> None:
-        """Au démarrage : un job resté 'running' (crash) repasse en file."""
-        self._exec("UPDATE jobs SET status='queued', slot_at=NULL WHERE status='running'")
+    def reset_running(self, account: str | None = None) -> None:
+        """Un job resté 'running' (crash au démarrage précédent, thread planté) repasse en file."""
+        if account:
+            self._exec("UPDATE jobs SET status='queued', slot_at=NULL WHERE status='running' AND account=?",
+                       (account,))
+        else:
+            self._exec("UPDATE jobs SET status='queued', slot_at=NULL WHERE status='running'")
 
     def list_jobs(self, limit: int = 100, status: str | None = None, account: str | None = None) -> list[dict]:
         where, params = [], []

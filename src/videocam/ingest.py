@@ -99,9 +99,23 @@ def is_too_old(meta: VideoMeta, max_age_days: int) -> bool:
     return datetime.now(timezone.utc) - uploaded > timedelta(days=max_age_days)
 
 
+def _extract_with_retry(url: str, opts: dict, attempts: int = 3) -> dict:
+    """yt-dlp + nouvelles tentatives : les URL googlevideo renvoient parfois un 403 passager, et en mode
+    sections c'est ffmpeg qui télécharge, sans les relances internes de yt-dlp."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=True)
+        except yt_dlp.utils.DownloadError as exc:
+            if attempt == attempts:
+                raise
+            log.warning("téléchargement en échec (%s), essai %d/%d", str(exc)[:200], attempt + 1, attempts)
+            time.sleep(5 * attempt)
+    raise AssertionError("inatteignable")
+
+
 def _download(url: str, opts: dict) -> Path:
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    info = _extract_with_retry(url, opts)
     downloads = info.get("requested_downloads") or []
     if downloads and downloads[0].get("filepath"):
         return Path(downloads[0]["filepath"])
@@ -179,8 +193,7 @@ def download_sections(meta: VideoMeta, ranges: list[tuple[float, float]], out_di
         "outtmpl": str(out_dir / f"{meta.id}.video.%(section_start)d-%(section_end)d.%(ext)s"),
         "download_ranges": lambda _info, _ydl: [{"start_time": a, "end_time": b} for a, b in ranges],
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(meta.url, download=True)
+    info = _extract_with_retry(meta.url, opts)
     parts = []
     for d in info.get("requested_downloads") or []:
         if d.get("filepath") and Path(d["filepath"]).exists():
