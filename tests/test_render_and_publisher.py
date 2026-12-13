@@ -347,6 +347,81 @@ def test_store_token_encryption_and_migration(tmp_path):
     s_nokey.conn.close()
 
 
+def test_pending_review_workflow_and_interactive_dashboard(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "publisher.yaml"
+    cfg.write_text(
+        f"data_dir: {tmp_path / 'pub'}\npoll_seconds: 3600\npublic_base_url: http://testserver\n"
+        "require_approval: true\n"
+        "accounts:\n"
+        "  - name: tt-review\n    platform: tiktok\n    slots: ['12:00']\n    max_per_day: 2\n"
+        "  - name: yt-auto\n    platform: youtube\n    require_approval: false\n    slots: ['12:00']\n    max_per_day: 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VIDEOCAM_PUBLISHER_CONFIG", str(cfg))
+    monkeypatch.setenv("VIDEOCAM_TOKEN", "secret")
+    from videocam.publisher import server
+
+    auth = {"Authorization": "Bearer secret"}
+    with TestClient(server.app) as client:
+        meta = {"title": "Titre initial", "hook": "Accroche", "description": "Desc", "hashtags": ["tag1"], "score": 88}
+        r = client.post("/api/clips", headers=auth, data={"meta": json.dumps(meta)},
+                        files={"file": ("clip.mp4", FAKE_MP4, "video/mp4")})
+        assert r.status_code == 200
+        by_acc = {j["account"]: j for j in r.json()["jobs"]}
+        assert by_acc["tt-review"]["status"] == "pending_review"
+        assert by_acc["yt-auto"]["status"] == "queued"
+
+        # Le planificateur ne publie pas un job en pending_review
+        published: list[tuple[str, int]] = []
+        monkeypatch.setattr(server.publisher, "publish",
+                            lambda acc, job: published.append((acc.name, job["id"])) or {"id": "p1", "url": "https://x"})
+        server.publisher.clock = lambda: _noon()
+        started = server.publisher.tick(_noon())
+        assert started == [by_acc["yt-auto"]["id"]]
+        server.publisher._inflight["yt-auto"].result()
+        assert published == [("yt-auto", by_acc["yt-auto"]["id"])]
+
+        # Un clip en pending_review ne doit pas être purgé
+        assert server.publisher.store.purgeable_clips(older_than=9e12) == []
+
+        # Connexion session & vérification du dashboard interactif (filtres, lecteur vidéo, boutons, édition)
+        client.post("/login", data={"token": "secret", "next": "/dashboard"})
+        dash = client.get("/dashboard?status=pending_review&account=tt-review").text
+        assert "<video controls" in dash
+        assert "Approuver" in dash and "Rejeter" in dash and "Publier" in dash
+        assert "Titre initial" in dash
+
+        # Édition rapide des métadonnées via PATCH /api/clips/{clip_id}
+        jobs = client.get("/api/jobs?account=tt-review").json()
+        clip_id = jobs[0]["clip_id"]
+        tt_job_id = jobs[0]["id"]
+        r_patch = client.patch(f"/api/clips/{clip_id}", json={
+            "title": "Titre édité", "hook": "Nouveau hook", "hashtags": ["#viral", "short"],
+        })
+        assert r_patch.status_code == 200
+        assert r_patch.json()["meta"]["title"] == "Titre édité"
+        assert r_patch.json()["meta"]["hashtags"] == ["viral", "short"]
+
+        # Rejeter puis requeue, ou approuver
+        assert client.post(f"/api/jobs/{tt_job_id}/reject").status_code == 200
+        assert client.get(f"/api/jobs?status=rejected").json()[0]["id"] == tt_job_id
+        assert client.post(f"/api/jobs/{tt_job_id}/retry").status_code == 200
+        assert client.get(f"/api/jobs?status=queued&account=tt-review").json()[0]["id"] == tt_job_id
+
+        # Deuxième clip -> test approve + publish-now
+        r2 = client.post("/api/clips", headers=auth, data={"meta": json.dumps({"title": "Clip 2", "accounts": ["tt-review"]})},
+                         files={"file": ("clip2.mp4", FAKE_MP4, "video/mp4")})
+        j2_id = r2.json()["jobs"][0]["id"]
+        assert client.post(f"/api/jobs/{j2_id}/approve").status_code == 200
+        assert client.post(f"/api/jobs/{j2_id}/publish-now").status_code == 200
+        server.publisher._inflight["tt-review"].result()
+        done_ids = [j["id"] for j in client.get("/api/jobs?status=done&account=tt-review").json()]
+        assert j2_id in done_ids
+
+
 def _publisher(tmp_path, **extra):
     from videocam.config import PublisherConfig
     from videocam.publisher.server import Publisher

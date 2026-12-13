@@ -34,8 +34,9 @@ from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from pydantic import BaseModel
 
 from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
 from . import platforms
@@ -132,6 +133,9 @@ class Publisher:
                 chosen[a.platform] = a
         return list(chosen.values())
 
+    def requires_approval(self, account: AccountConfig) -> bool:
+        return self.cfg.require_approval if account.require_approval is None else account.require_approval
+
     def enqueue(self, file_name: str, meta: dict) -> dict:
         with self._enqueue_lock:
             if meta.get("clip_key"):
@@ -142,11 +146,28 @@ class Publisher:
                             "jobs": self.store.jobs_for_clip(existing["id"])}
             clip_id = self.store.add_clip(file_name, meta)
             for account in self.resolve_targets(meta):
-                self.store.add_job(clip_id, account.name)
+                initial = "pending_review" if self.requires_approval(account) else "queued"
+                self.store.add_job(clip_id, account.name, status=initial)
             jobs = self.store.jobs_for_clip(clip_id)
         log.info("clip %d reçu (%s, score %s) -> %s", clip_id, meta.get("title"), meta.get("score"),
-                 ", ".join(j["account"] for j in jobs) or "aucun compte")
+                 ", ".join(f"{j['account']}({j['status']})" for j in jobs) or "aucun compte")
         return {"file": file_name, "duplicate": False, "jobs": jobs}
+
+    def publish_now(self, job_id: int) -> dict:
+        """Publie immédiatement un job (en file ou en attente de validation)."""
+        job = self.store.job(job_id)
+        if job is None:
+            raise HTTPException(404, "job introuvable")
+        account = self.cfg.account(job["account"])
+        if account is None:
+            raise HTTPException(404, "compte inconnu")
+        fut = self._inflight.get(account.name)
+        if fut is not None and not fut.done():
+            raise HTTPException(409, f"une publication est déjà en cours sur {account.name}")
+        if not self.store.claim_now(job_id, self.clock()):
+            raise HTTPException(409, f"job {job_id} non publiable (statut actuel : {job['status']})")
+        self._inflight[account.name] = self._executors[account.name].submit(self.run_job, account, job)
+        return {"ok": True, "job_id": job_id, "account": account.name}
 
     # ------------------------------------------------------------------ publication
     def sign_media_url(self, file_name: str, ttl_seconds: int | None = None) -> str:
@@ -293,7 +314,10 @@ class Publisher:
                 backlogs.append(days)
             accounts.append({
                 "name": a.name, "platform": a.platform, "enabled": a.enabled, "connected": connected,
-                "app_configured": platforms.env_ready(a.platform), "queued": queued, "backlog_days": round(days, 2),
+                "app_configured": platforms.env_ready(a.platform), "queued": queued,
+                "pending_review": counts.get(a.name, {}).get("pending_review", 0),
+                "require_approval": self.requires_approval(a),
+                "backlog_days": round(days, 2),
                 "max_per_day": a.max_per_day, "counts": counts.get(a.name, {}),
                 "paused_until": state["paused_until"] if paused else None, "last_error": state["last_error"],
                 "next_slot": next_slot_time(a, datetime.fromtimestamp(now, self.zone(a))),
@@ -407,6 +431,44 @@ def jobs(status: str | None = None, account: str | None = None, limit: int = Que
     return pub.store.list_jobs(limit=limit, status=status, account=account)
 
 
+class ClipUpdate(BaseModel):
+    title: str | None = None
+    hook: str | None = None
+    description: str | None = None
+    hashtags: list[str] | None = None
+
+
+@app.patch("/api/clips/{clip_id}", dependencies=[Depends(check_token)])
+def update_clip(clip_id: int, payload: ClipUpdate = Body(...),
+                pub: Publisher = Depends(get_publisher)) -> dict:
+    updates = payload.model_dump(exclude_none=True)
+    if "hashtags" in updates:
+        updates["hashtags"] = [h.lstrip("#").strip() for h in updates["hashtags"] if h.strip()][:10]
+    meta = pub.store.update_clip_meta(clip_id, updates)
+    if meta is None:
+        raise HTTPException(404, "clip introuvable")
+    return {"ok": True, "clip_id": clip_id, "meta": meta}
+
+
+@app.post("/api/jobs/{job_id}/approve", dependencies=[Depends(check_token)])
+def approve_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.store.approve(job_id):
+        raise HTTPException(409, "job introuvable ou pas en attente de validation")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/reject", dependencies=[Depends(check_token)])
+def reject_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.store.reject(job_id):
+        raise HTTPException(409, "job introuvable ou non rejetable")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/publish-now", dependencies=[Depends(check_token)])
+def publish_job_now(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.publish_now(job_id)
+
+
 @app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(check_token)])
 def retry_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
     if not pub.store.requeue(job_id):
@@ -473,7 +535,7 @@ def login_submit(request: Request, token: str = Form(...), next: str = Form("/da
     target = _safe_next(next)
     if not _valid(token.strip()):
         return HTMLResponse(_login_page(target, "Jeton invalide."), status_code=401)
-    exp = int(pub.clock()) + pub.cfg.session_ttl_seconds
+    exp = int(time.time()) + pub.cfg.session_ttl_seconds
     resp = RedirectResponse(target, status_code=303)
     secure = request.url.scheme == "https" or pub.cfg.public_base_url.startswith("https://")
     resp.set_cookie(
@@ -496,7 +558,8 @@ def logout():
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
-def dashboard(request: Request, pub: Publisher = Depends(get_publisher)):
+def dashboard(request: Request, account: str | None = None, status: str | None = None,
+              pub: Publisher = Depends(get_publisher)):
     if not _is_authenticated(request):
         return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
     zone = ZoneInfo(pub.cfg.timezone)
@@ -504,36 +567,134 @@ def dashboard(request: Request, pub: Publisher = Depends(get_publisher)):
     esc = html.escape
     rows = []
     for a in st["accounts"]:
+        acc_name = esc(a["name"])
+        actions = [f'<button class="btn" onclick="act(\'/api/accounts/{acc_name}/check\')">Check</button>']
         if not a["enabled"]:
             state = "désactivé"
         elif not a["connected"]:
-            state = f'<a href="/oauth/{esc(a["name"])}/start">connecter</a>'
+            state = f'<a href="/oauth/{acc_name}/start">connecter</a>'
         elif a["paused_until"]:
             state = f"en pause jusqu'au {_fmt_ts(a['paused_until'], zone)}"
+            actions.append(f'<button class="btn btn-ok" onclick="act(\'/api/accounts/{acc_name}/resume\')">Reprendre</button>')
         else:
             state = "actif"
-        rows.append(f"<tr><td>{esc(a['name'])}</td><td>{a['platform']}</td><td>{state}</td>"
-                    f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a['counts'].get('done', 0)}</td>"
-                    f"<td>{a['counts'].get('failed', 0)}</td><td>{_fmt_ts(a['next_slot'], zone)}</td>"
-                    f"<td>{esc(a['last_error'] or '')}</td></tr>")
+        mode_tag = " <small>(validation)</small>" if a.get("require_approval") else ""
+        rows.append(
+            f"<tr><td>{acc_name}{mode_tag}</td><td>{a['platform']}</td><td>{state}</td>"
+            f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a.get('pending_review', 0)}</td>"
+            f"<td>{a['counts'].get('done', 0)}</td><td>{a['counts'].get('failed', 0)}</td>"
+            f"<td>{_fmt_ts(a['next_slot'], zone)}</td><td>{esc(a['last_error'] or '')}</td>"
+            f"<td class=\"acts\">{' '.join(actions)}</td></tr>"
+        )
+
+    jobs_list = pub.store.list_jobs(limit=60, status=status or None, account=account or None)
     recent = []
-    for j in pub.store.list_jobs(limit=40):
+    for j in jobs_list:
+        jid = j["id"]
+        cid = j["clip_id"]
         url = (j["result"] or {}).get("url")
-        link = f'<a href="{esc(url)}">voir</a>' if url else ""
-        recent.append(f"<tr><td>{_fmt_ts(j['published_at'] or j['created_at'], zone)}</td><td>{esc(j['account'])}</td>"
-                      f"<td>{j['status']}</td><td>{j['score']:.0f}</td><td>{esc(j['title'] or '')}</td>"
-                      f"<td>{link} {esc((j['error'] or '')[:120])}</td></tr>")
-    style = ("body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;"
-             "margin-bottom:24px;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left}"
-             "th{background:#f4f4f4}.top{display:flex;justify-content:space-between;align-items:center}")
-    return (f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
-            f'<div class="top"><h1>videocam — publication</h1>'
-            f'<form method="post" action="/logout"><button type="submit">Déconnexion</button></form></div>'
-            f"<p>Stock minimal : {st['backlog_days']} jour(s)</p>"
-            "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>Publiés</th>"
-            "<th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th></tr>" + "".join(rows) + "</table>"
-            "<h2>Derniers jobs</h2><table><tr><th>Date</th><th>Compte</th><th>État</th><th>Score</th>"
-            "<th>Titre</th><th></th></tr>" + "".join(recent) + "</table>")
+        link = f'<a href="{esc(url)}" target="_blank">voir</a>' if url else ""
+        preview = (
+            f'<video controls preload="metadata" width="135" src="/media/{esc(j["file"])}"></video>'
+            if not j.get("purged") and (pub.media_dir / j["file"]).is_file() else "—"
+        )
+        btns = []
+        if j["status"] == "pending_review":
+            btns.append(f'<button class="btn btn-ok" onclick="act(\'/api/jobs/{jid}/approve\')">Approuver</button>')
+            btns.append(f'<button class="btn btn-pri" onclick="act(\'/api/jobs/{jid}/publish-now\')">Publier</button>')
+            btns.append(f'<button class="btn btn-err" onclick="act(\'/api/jobs/{jid}/reject\')">Rejeter</button>')
+        elif j["status"] == "queued":
+            btns.append(f'<button class="btn btn-pri" onclick="act(\'/api/jobs/{jid}/publish-now\')">Publier</button>')
+            btns.append(f'<button class="btn btn-err" onclick="act(\'/api/jobs/{jid}/cancel\')">Annuler</button>')
+        elif j["status"] in ("failed", "expired", "cancelled", "rejected"):
+            btns.append(f'<button class="btn" onclick="act(\'/api/jobs/{jid}/retry\')">Réessayer</button>')
+
+        tags_str = ", ".join(j.get("hashtags") or [])
+        edit_form = (
+            f'<details class="edit"><summary>Éditer</summary>'
+            f'<form onsubmit="return saveClip(event, {cid})">'
+            f'<input name="title" value="{esc(j["title"] or "")}" placeholder="Titre" required>'
+            f'<input name="hook" value="{esc(j.get("hook") or "")}" placeholder="Accroche (hook)">'
+            f'<textarea name="description" rows="2" placeholder="Légende / description">{esc(j.get("description") or "")}</textarea>'
+            f'<input name="hashtags" value="{esc(tags_str)}" placeholder="hashtags séparés par virgules">'
+            f'<button class="btn btn-ok" type="submit">Enregistrer</button></form></details>'
+        )
+        recent.append(
+            f"<tr><td>{preview}</td><td>{_fmt_ts(j['published_at'] or j['created_at'], zone)}</td>"
+            f"<td>{esc(j['account'])}</td><td><span class=\"st st-{esc(j['status'])}\">{esc(j['status'])}</span></td>"
+            f"<td>{j['score']:.0f}</td>"
+            f"<td><strong>{esc(j['title'] or '')}</strong>"
+            f"{('<br><small>Hook: ' + esc(j['hook']) + '</small>') if j.get('hook') else ''}"
+            f"{('<br><small>' + esc((j.get('description') or '')[:140]) + '</small>') if j.get('description') else ''}"
+            f"{edit_form}</td>"
+            f"<td class=\"acts\">{' '.join(btns)} {link} <small>{esc((j['error'] or '')[:120])}</small></td></tr>"
+        )
+
+    acc_opts = ['<option value="">Tous les comptes</option>'] + [
+        f'<option value="{esc(a["name"])}"{" selected" if account == a["name"] else ""}>{esc(a["name"])}</option>'
+        for a in st["accounts"]
+    ]
+    st_values = ["", "pending_review", "queued", "running", "done", "failed", "rejected", "cancelled", "expired"]
+    st_opts = [
+        f'<option value="{v}"{" selected" if (status or "") == v else ""}>{v or "Tous les statuts"}</option>'
+        for v in st_values
+    ]
+
+    style = (
+        "body{font:14px system-ui,sans-serif;margin:24px;color:#222;background:#fafafa}"
+        "table{border-collapse:collapse;margin-bottom:24px;width:100%;background:#fff}"
+        "td,th{border-bottom:1px solid #e5e5e5;padding:8px;text-align:left;vertical-align:top}"
+        "th{background:#f2f2f2}.top{display:flex;justify-content:space-between;align-items:center}"
+        ".filters{display:flex;gap:8px;margin-bottom:12px;align-items:center}"
+        ".btn{padding:4px 8px;border:1px solid #ccc;border-radius:4px;background:#fff;cursor:pointer;font-size:12px}"
+        ".btn-ok{background:#e8f5e9;border-color:#66bb6a}.btn-pri{background:#e3f2fd;border-color:#42a5f5}"
+        ".btn-err{background:#ffebee;border-color:#ef5350}.acts{white-space:nowrap}"
+        ".st{padding:2px 6px;border-radius:4px;font-size:12px;background:#eee}"
+        ".st-pending_review{background:#fff3cd;color:#856404}.st-done{background:#d4edda;color:#155724}"
+        ".st-failed,.st-rejected{background:#f8d7da;color:#721c24}.st-queued{background:#d1ecf1;color:#0c5460}"
+        "details.edit{margin-top:6px}details.edit input,details.edit textarea{display:block;width:100%;margin:4px 0;padding:4px;box-sizing:border-box}"
+        "video{border-radius:6px;background:#000}"
+    )
+    script = """<script>
+async function act(url){
+  const r = await fetch(url, {method:'POST'});
+  const data = await r.json().catch(()=>({}));
+  if(!r.ok){ alert(data.detail || ('Erreur ' + r.status)); return; }
+  if(data.detail){ alert((data.ok ? '✔ ' : '✘ ') + data.detail); }
+  location.reload();
+}
+async function saveClip(ev, clipId){
+  ev.preventDefault();
+  const f = ev.target;
+  const tags = f.hashtags.value.split(',').map(s=>s.trim()).filter(Boolean);
+  const r = await fetch('/api/clips/' + clipId, {
+    method:'PATCH', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({title:f.title.value, hook:f.hook.value, description:f.description.value, hashtags:tags})
+  });
+  if(!r.ok){ alert('Erreur ' + r.status); return false; }
+  location.reload();
+  return false;
+}
+</script>"""
+    return (
+        f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
+        f'<div class="top"><h1>videocam — publication</h1>'
+        f'<form method="post" action="/logout"><button class="btn" type="submit">Déconnexion</button></form></div>'
+        f"<p>Stock minimal : {st['backlog_days']} jour(s)</p>"
+        "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>À valider</th>"
+        "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Actions</th></tr>"
+        + "".join(rows) + "</table>"
+        "<h2>Clips &amp; jobs</h2>"
+        f'<form class="filters" method="get" action="/dashboard">'
+        f'<select name="account">{"".join(acc_opts)}</select>'
+        f'<select name="status">{"".join(st_opts)}</select>'
+        f'<button class="btn" type="submit">Filtrer</button>'
+        f'<a class="btn" href="/dashboard?status=pending_review">À valider</a>'
+        f'<a class="btn" href="/dashboard">Réinitialiser</a></form>'
+        "<table><tr><th>Aperçu</th><th>Date</th><th>Compte</th><th>État</th><th>Score</th>"
+        "<th>Clip &amp; métadonnées</th><th>Actions</th></tr>" + "".join(recent) + "</table>"
+        + script
+    )
 
 
 def _redirect_uri(pub: Publisher, platform: str) -> str:

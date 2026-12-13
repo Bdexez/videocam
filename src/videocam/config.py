@@ -283,6 +283,7 @@ class AccountConfig(PlatformSchedule):
     timezone: str | None = None           # None = celui du publisher
     languages: list[str] | None = None    # ne publie que les clips dans ces langues (None = toutes)
     max_age_days: float = Field(default=14, gt=0.0)
+    require_approval: bool | None = None  # None = réglage global du publisher
     credit_source: bool | None = None     # None = réglage global
     caption_suffix: str = ""              # ajouté aux légendes (hashtags fixes, appel à l'action...)
     # YouTube
@@ -332,6 +333,7 @@ class PublisherConfig(BaseModel):
     # Un même clip n'est publié que sur UN compte par plateforme (le moins chargé) : évite le
     # contenu dupliqué entre tes comptes, que les plateformes pénalisent.
     one_account_per_platform: bool = True
+    require_approval: bool = False        # si True, les clips arrivent en `pending_review` avant publication
     max_upload_mb: int = Field(default=512, ge=1)
     media_url_ttl_seconds: int = Field(default=3600, ge=60)
     session_ttl_seconds: int = Field(default=7 * 86400, ge=60)

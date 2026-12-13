@@ -150,18 +150,33 @@ class Store:
     def purgeable_clips(self, older_than: float) -> list[sqlite3.Row]:
         return self._all(
             """SELECT c.* FROM clips c WHERE c.purged=0 AND c.created_at < ?
-               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.clip_id=c.id AND j.status IN ('queued','running'))""",
+               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.clip_id=c.id
+                               AND j.status IN ('queued','running','pending_review'))""",
             (older_than,))
 
     def mark_purged(self, clip_id: int) -> None:
         self._exec("UPDATE clips SET purged=1 WHERE id=?", (clip_id,))
 
+    def update_clip_meta(self, clip_id: int, updates: dict) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("SELECT meta FROM clips WHERE id=?", (clip_id,)).fetchone()
+            if row is None:
+                return None
+            meta = json.loads(row["meta"])
+            for key in ("title", "hook", "description", "hashtags"):
+                if key in updates and updates[key] is not None:
+                    meta[key] = updates[key]
+            self.conn.execute("UPDATE clips SET meta=? WHERE id=?",
+                              (json.dumps(meta, ensure_ascii=False), clip_id))
+            self.conn.commit()
+            return meta
+
     # jobs --------------------------------------------------------------------
-    def add_job(self, clip_id: int, account: str) -> int:
+    def add_job(self, clip_id: int, account: str, status: str = "queued") -> int:
         now = time.time()
         return int(self._exec(
             "INSERT OR IGNORE INTO jobs(clip_id, account, status, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (clip_id, account, "queued", now, now)).lastrowid)
+            (clip_id, account, status, now, now)).lastrowid)
 
     def jobs_for_clip(self, clip_id: int) -> list[dict]:
         return [dict(r) for r in self._all("SELECT id, account, status FROM jobs WHERE clip_id=?", (clip_id,))]
@@ -189,6 +204,27 @@ class Store:
                          (slot_at, time.time(), job_id))
         return cur.rowcount == 1
 
+    def claim_now(self, job_id: int, slot_at: float) -> bool:
+        """Déclenche immédiatement un job `queued` ou `pending_review`."""
+        cur = self._exec(
+            """UPDATE jobs SET status='running', slot_at=?, next_try_at=NULL, updated_at=?
+               WHERE id=? AND status IN ('queued','pending_review')""",
+            (slot_at, time.time(), job_id),
+        )
+        return cur.rowcount == 1
+
+    def approve(self, job_id: int) -> bool:
+        cur = self._exec("UPDATE jobs SET status='queued', updated_at=? WHERE id=? AND status='pending_review'",
+                         (time.time(), job_id))
+        return cur.rowcount == 1
+
+    def reject(self, job_id: int) -> bool:
+        cur = self._exec(
+            "UPDATE jobs SET status='rejected', updated_at=? WHERE id=? AND status IN ('pending_review','queued')",
+            (time.time(), job_id),
+        )
+        return cur.rowcount == 1
+
     def finish(self, job_id: int, result: dict, attempts: int, published_at: float | None = None) -> None:
         now = time.time()
         self._exec("""UPDATE jobs SET status='done', result=?, error=NULL, attempts=?, published_at=?, updated_at=?
@@ -205,12 +241,15 @@ class Store:
 
     def requeue(self, job_id: int) -> bool:
         cur = self._exec("""UPDATE jobs SET status='queued', attempts=0, next_try_at=NULL, error=NULL, updated_at=?
-                            WHERE id=? AND status IN ('failed','expired','cancelled')""", (time.time(), job_id))
+                            WHERE id=? AND status IN ('failed','expired','cancelled','rejected')""",
+                         (time.time(), job_id))
         return cur.rowcount == 1
 
     def cancel(self, job_id: int) -> bool:
-        cur = self._exec("UPDATE jobs SET status='cancelled', updated_at=? WHERE id=? AND status='queued'",
-                         (time.time(), job_id))
+        cur = self._exec(
+            "UPDATE jobs SET status='cancelled', updated_at=? WHERE id=? AND status IN ('queued','pending_review')",
+            (time.time(), job_id),
+        )
         return cur.rowcount == 1
 
     def expire_old(self, account: str, older_than: float) -> int:
@@ -245,8 +284,9 @@ class Store:
         if account:
             where.append("j.account=?")
             params.append(account)
-        sql = f"""SELECT j.id, j.account, j.status, j.attempts, j.slot_at, j.published_at, j.result, j.error,
-                         c.score, json_extract(c.meta, '$.title') AS title, c.created_at
+        sql = f"""SELECT j.id, j.clip_id, j.account, j.status, j.attempts, j.slot_at, j.published_at,
+                         j.result, j.error, c.file, c.purged, c.score, c.meta,
+                         json_extract(c.meta, '$.title') AS title, c.created_at
                   FROM jobs j JOIN clips c ON c.id=j.clip_id
                   {'WHERE ' + ' AND '.join(where) if where else ''}
                   ORDER BY COALESCE(j.published_at, j.updated_at) DESC LIMIT ?"""
@@ -254,6 +294,10 @@ class Store:
         out = []
         for r in rows:
             d = dict(r)
+            meta = json.loads(d.pop("meta") or "{}")
+            d["hook"] = meta.get("hook", "")
+            d["description"] = meta.get("description", "")
+            d["hashtags"] = meta.get("hashtags", [])
             d["result"] = json.loads(d["result"]) if d["result"] else None
             out.append(d)
         return out
