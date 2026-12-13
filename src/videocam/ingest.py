@@ -187,20 +187,29 @@ def download_sections(meta: VideoMeta, ranges: list[tuple[float, float]], out_di
     """Ne télécharge que les plages utiles. yt-dlp passe alors par ffmpeg (`-ss` en entrée + copie) :
     le fichier obtenu démarre exactement à la plage demandée (edit list MP4), à l'image près."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    before = {p for p in out_dir.glob(f"{meta.id}.video.*")}
     opts = _base_opts(cfg) | {
         "format": video_format(cfg),
         "merge_output_format": "mp4",
         "outtmpl": str(out_dir / f"{meta.id}.video.%(section_start)d-%(section_end)d.%(ext)s"),
         "download_ranges": lambda _info, _ydl: [{"start_time": a, "end_time": b} for a, b in ranges],
     }
-    info = _extract_with_retry(meta.url, opts)
-    parts = []
-    for d in info.get("requested_downloads") or []:
-        if d.get("filepath") and Path(d["filepath"]).exists():
-            parts.append(MediaPart(Path(d["filepath"]), float(d.get("section_start") or 0.0),
-                                   d.get("section_end")))
-    if len(parts) != len(ranges):
-        raise RuntimeError(f"{len(parts)}/{len(ranges)} sections téléchargées pour {meta.id}")
+    parts: list[MediaPart] = []
+    try:
+        info = _extract_with_retry(meta.url, opts)
+        for d in info.get("requested_downloads") or []:
+            if d.get("filepath") and Path(d["filepath"]).exists():
+                parts.append(MediaPart(Path(d["filepath"]), float(d.get("section_start") or 0.0),
+                                       d.get("section_end")))
+        if len(parts) != len(ranges):
+            raise RuntimeError(f"{len(parts)}/{len(ranges)} sections téléchargées pour {meta.id}")
+    except BaseException:
+        for p in parts:
+            p.path.unlink(missing_ok=True)
+        for p in out_dir.glob(f"{meta.id}.video.*"):
+            if p not in before:
+                p.unlink(missing_ok=True)
+        raise
     log.info("%d section(s) téléchargée(s) (%.0f s sur %.0f s)", len(parts),
              sum(b - a for a, b in ranges), meta.duration)
     return parts

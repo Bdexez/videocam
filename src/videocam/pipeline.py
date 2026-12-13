@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import signal
+import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -50,8 +52,13 @@ class Pipeline:
         self.root = cfg.workdir
         self.db = WorkerDB(self.root / "state.db")
         self.shipper = Shipper(cfg.shipper) if cfg.shipper.vps_url else None
+        self._stop = threading.Event()
         self._backlog_checked = 0.0
         self._backlogged = False
+
+    def stop(self) -> None:
+        """Demande un arrêt propre de la boucle automatique."""
+        self._stop.set()
 
     # ------------------------------------------------------------------ une vidéo
 
@@ -147,6 +154,8 @@ class Pipeline:
     def poll_channel(self, channel: Channel) -> None:
         cfg = self.cfg
         for entry in ingest.list_new_videos(channel, cfg.sources, cfg.ingest):
+            if self._stop.is_set():
+                return
             if not self.db.should_process(entry.id, cfg.sources.max_attempts):
                 continue
             if self.backlogged():
@@ -170,6 +179,8 @@ class Pipeline:
     def poll_local(self, src: LocalSource) -> None:
         cfg = self.cfg
         for path in ingest.list_local_videos(src, cfg.sources):
+            if self._stop.is_set():
+                return
             try:
                 if not self.db.should_process(ingest.local_id(path), cfg.sources.max_attempts):
                     continue
@@ -236,11 +247,15 @@ class Pipeline:
     def run_once(self) -> None:
         self.ship_pending()
         for channel in self.cfg.sources.channels:
+            if self._stop.is_set():
+                return
             try:
                 self.poll_channel(channel)
             except Exception:
                 log.exception("échec du scan de %s", channel.url)
         for src in self.cfg.sources.local_dirs:
+            if self._stop.is_set():
+                return
             try:
                 self.poll_local(src)
             except Exception:
@@ -249,7 +264,22 @@ class Pipeline:
 
     def run_forever(self) -> None:
         interval = self.cfg.sources.poll_minutes * 60
-        while True:
-            started = time.time()
-            self.run_once()
-            time.sleep(max(30.0, interval - (time.time() - started)))
+        prev_handlers: dict[int, object] = {}
+        if threading.current_thread() is threading.main_thread():
+            def _handle_signal(signum, _frame):
+                log.info("signal %s reçu : arrêt propre en cours...", signum)
+                self.stop()
+
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_signal)
+        try:
+            while not self._stop.is_set():
+                started = time.time()
+                self.run_once()
+                if self._stop.is_set():
+                    break
+                self._stop.wait(max(30.0, interval - (time.time() - started)))
+        finally:
+            for sig, handler in prev_handlers.items():
+                signal.signal(sig, handler)

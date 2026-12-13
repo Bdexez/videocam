@@ -100,6 +100,7 @@ class Store:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
         _migrate_v1(self.conn)
         self.conn.executescript(SCHEMA)
         if "jobs_v1" in {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:

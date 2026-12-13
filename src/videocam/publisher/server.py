@@ -28,7 +28,7 @@ import os
 import secrets
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from contextlib import asynccontextmanager
 from datetime import datetime
 from urllib.parse import quote
@@ -253,8 +253,15 @@ class Publisher:
                 log.exception("erreur dans la boucle de publication")
             self._stop.wait(self.cfg.poll_seconds)
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 30.0) -> None:
+        """Arrêt propre : laisse terminer les uploads en cours jusqu'à `timeout` secondes."""
         self._stop.set()
+        active = [f for f in self._inflight.values() if not f.done()]
+        if active and timeout > 0:
+            log.info("arrêt propre : attente de %d publication(s) en cours (max %.0fs)...", len(active), timeout)
+            _, pending = wait_futures(active, timeout=timeout)
+            if pending:
+                log.warning("%d publication(s) encore en cours après %.0fs", len(pending), timeout)
         for ex in self._executors.values():
             ex.shutdown(wait=False, cancel_futures=True)
 
