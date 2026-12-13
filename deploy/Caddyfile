@@ -1,0 +1,7 @@
+# HTTPS automatique (Let's Encrypt) devant le publisher.
+clips.mondomaine.fr {
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

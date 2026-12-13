@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Données de travail, médias, base d'état
+data/
+publisher-data/
+*.mp4
+*.m4a
+*.webm
+*.mkv
+*.db
+*.db-*
+
+# Config locale et secrets
+config.yaml
+publisher.yaml
+.env
+cookies.txt
+client_secret*.json
