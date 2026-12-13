@@ -1,10 +1,16 @@
 """Service publisher à faire tourner sur le VPS (derrière un reverse proxy HTTPS).
 
-- POST /api/clips            réception d'un clip depuis le PC (jeton Bearer)
-- GET  /api/jobs             état de la file (jeton Bearer)
-- GET  /media/<fichier>      fichiers servis publiquement (Instagram les télécharge depuis là)
-- GET  /oauth/<plateforme>/start?key=<jeton> puis /callback : connexion TikTok / Instagram
-- Un thread publie les jobs arrivés à échéance, avec nouvelles tentatives exponentielles.
+- POST /api/clips                    réception d'un clip depuis le PC (jeton Bearer, idempotent)
+- GET  /api/status                   état des comptes, files, prochains créneaux, retard de la file
+- GET  /api/jobs                     historique et file (filtres ?status= &account=)
+- POST /api/jobs/{id}/retry|cancel   gestion manuelle d'un job
+- POST /api/accounts/{nom}/resume    lève la pause d'un compte
+- GET  /dashboard?key=<jeton>        tableau de bord HTML
+- GET  /media/<fichier>              fichiers servis publiquement (Instagram les télécharge depuis là)
+- GET  /oauth/<compte>/start?key=<jeton> puis /oauth/<plateforme>/callback : connexion d'un compte
+
+Un thread planificateur regarde chaque compte toutes les `poll_seconds` : quand un créneau est dû, il
+publie le meilleur clip en attente dans le thread propre au compte (les comptes ne se bloquent pas).
 
 Lancement : VIDEOCAM_PUBLISHER_CONFIG=publisher.yaml uvicorn videocam.publisher.server:app --port 8080
 """
@@ -12,26 +18,29 @@ Lancement : VIDEOCAM_PUBLISHER_CONFIG=publisher.yaml uvicorn videocam.publisher.
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import logging
 import os
 import secrets
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..config import PublisherConfig, load_publisher_config, require_env
+from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
 from . import platforms
-from .platforms import PermanentError
-from .scheduling import next_slot, social_caption, youtube_texts
+from .platforms import AccountError, PermanentError
+from .scheduling import account_texts, due_slot, next_slot_time, priority
 from .store import Store
 
 log = logging.getLogger("videocam.publisher")
-PLATFORMS = ("youtube", "tiktok", "instagram")
 
 
 class Publisher:
@@ -42,61 +51,128 @@ class Publisher:
         self.store = Store(cfg.data_dir / "publisher.db")
         self.store.reset_running()
         self._stop = threading.Event()
-        self._schedule_lock = threading.Lock()
+        self._enqueue_lock = threading.Lock()
+        self._executors = {a.name: ThreadPoolExecutor(1, thread_name_prefix=f"pub-{a.name}")
+                           for a in cfg.accounts}
+        self._inflight: dict[str, Future] = {}
+        self.clock = time.time  # remplaçable dans les tests
 
-    def platform_cfg(self, platform: str):
-        return getattr(self.cfg, platform)
+    def zone(self, account: AccountConfig) -> ZoneInfo:
+        return ZoneInfo(account.timezone or self.cfg.timezone)
 
     # ------------------------------------------------------------------ réception
-    def enqueue(self, file_name: str, meta: dict) -> list[dict]:
-        clip_id = self.store.add_clip(file_name, meta)
-        jobs = []
-        with self._schedule_lock:
-            for platform in meta.get("platforms") or PLATFORMS:
-                pcfg = self.platform_cfg(platform)
-                if not pcfg.enabled:
-                    continue
-                when = next_slot(pcfg, self.store.scheduled_times(platform), self.cfg.timezone)
-                job_id = self.store.add_job(clip_id, platform, when)
-                jobs.append({"job_id": job_id, "platform": platform, "scheduled_at": when})
-        log.info("clip %d reçu (%s), %d publications planifiées", clip_id, meta.get("title"), len(jobs))
-        return jobs
+    def resolve_targets(self, meta: dict) -> list[AccountConfig]:
+        """Comptes qui recevront le clip : noms de comptes ou de plateformes demandés par le PC
+        (vide = tous), filtrés par langue, puis un seul compte par plateforme si demandé."""
+        wanted = meta.get("accounts") or meta.get("platforms") or []
+        accounts = [a for a in self.cfg.accounts if a.enabled]
+        if wanted:
+            accounts = [a for a in accounts if a.name in wanted or a.platform in wanted]
+        lang = (meta.get("language") or "").lower()
+        accounts = [a for a in accounts if not a.languages or not lang or lang in {x.lower() for x in a.languages}]
+        if not self.cfg.one_account_per_platform:
+            return accounts
+        sizes = self.store.queue_sizes()
+        chosen: dict[str, AccountConfig] = {}
+        for a in accounts:
+            best = chosen.get(a.platform)
+            load = sizes.get(a.name, 0) / max(a.max_per_day, 1)
+            if best is None or load < sizes.get(best.name, 0) / max(best.max_per_day, 1):
+                chosen[a.platform] = a
+        return list(chosen.values())
+
+    def enqueue(self, file_name: str, meta: dict) -> dict:
+        with self._enqueue_lock:
+            if meta.get("clip_key"):
+                existing = self.store.clip_by_key(meta["clip_key"])
+                if existing:
+                    (self.media_dir / file_name).unlink(missing_ok=True)
+                    return {"file": existing["file"], "duplicate": True,
+                            "jobs": self.store.jobs_for_clip(existing["id"])}
+            clip_id = self.store.add_clip(file_name, meta)
+            for account in self.resolve_targets(meta):
+                self.store.add_job(clip_id, account.name)
+            jobs = self.store.jobs_for_clip(clip_id)
+        log.info("clip %d reçu (%s, score %s) -> %s", clip_id, meta.get("title"), meta.get("score"),
+                 ", ".join(j["account"] for j in jobs) or "aucun compte")
+        return {"file": file_name, "duplicate": False, "jobs": jobs}
 
     # ------------------------------------------------------------------ publication
-    def publish(self, job) -> dict:
+    def publish(self, account: AccountConfig, job) -> dict:
         meta = json.loads(job["meta"])
+        texts = account_texts(account, meta, self.cfg.credit_source)
         path = self.media_dir / job["file"]
-        credit = self.cfg.credit_source
-        platform = job["platform"]
-        if platform == "youtube":
-            title, description, tags = youtube_texts(meta, self.cfg.youtube.add_shorts_tag, credit)
-            return platforms.publish_youtube(path, title, description, tags, self.cfg.youtube)
-        if platform == "tiktok":
-            return platforms.publish_tiktok(path, social_caption(meta, credit), self.cfg.tiktok, self.store)
-        if platform == "instagram":
+        if account.platform == "youtube":
+            return platforms.publish_youtube(path, texts, account, self.store)
+        if account.platform == "tiktok":
+            return platforms.publish_tiktok(path, texts, account, self.store, float(meta.get("duration") or 0))
+        if account.platform == "instagram":
             url = f"{self.cfg.public_base_url.rstrip('/')}/media/{job['file']}"
-            return platforms.publish_instagram(url, social_caption(meta, credit), self.cfg.instagram, self.store)
-        raise PermanentError(f"plateforme inconnue : {platform}")
+            return platforms.publish_instagram(url, texts, account, self.store)
+        raise PermanentError(f"plateforme inconnue : {account.platform}")
 
-    def run_due(self) -> None:
-        for job in self.store.due_jobs(time.time()):
-            self.store.set_job(job["id"], "running")
-            attempts = job["attempts"] + 1
-            try:
-                result = self.publish(job)
-                self.store.set_job(job["id"], "done", result=result, attempts=attempts)
-                log.info("publié sur %s : %s", job["platform"], result.get("url") or result.get("id"))
-            except PermanentError as exc:
-                self.store.set_job(job["id"], "failed", error=str(exc), attempts=attempts)
-                log.error("job %d abandonné : %s", job["id"], exc)
-            except Exception as exc:
-                if attempts >= self.cfg.max_attempts:
-                    self.store.set_job(job["id"], "failed", error=str(exc), attempts=attempts)
-                    log.error("job %d abandonné après %d essais : %s", job["id"], attempts, exc)
-                else:
-                    retry = time.time() + 300 * 2 ** (attempts - 1)
-                    self.store.set_job(job["id"], "queued", error=str(exc), attempts=attempts, next_try_at=retry)
-                    log.warning("job %d en échec (%s), nouvel essai à %s", job["id"], exc, time.ctime(retry))
+    def pick(self, account: AccountConfig, now: float):
+        """Meilleur job en attente pour ce compte : score de l'IA pondéré par la fraîcheur."""
+        rows = self.store.candidates(account.name, now)
+        if not rows:
+            return None
+        half_life = self.cfg.freshness_half_life_hours
+        return max(rows, key=lambda r: (priority(r["score"], (now - r["clip_created_at"]) / 3600, half_life),
+                                        -r["id"]))
+
+    def run_job(self, account: AccountConfig, job) -> None:
+        attempts = job["attempts"] + 1
+        try:
+            result = self.publish(account, job)
+        except AccountError as exc:
+            until = self.clock() + exc.pause_s
+            self.store.release(job["id"], error=str(exc), attempts=job["attempts"], next_try_at=None)
+            self.store.pause_account(account.name, until, str(exc))
+            log.error("compte %s en pause jusqu'à %s : %s", account.name, time.ctime(until), exc)
+        except PermanentError as exc:
+            self.store.fail(job["id"], error=str(exc), attempts=attempts)
+            log.error("job %d abandonné sur %s : %s", job["id"], account.name, exc)
+        except Exception as exc:
+            if attempts >= self.cfg.max_attempts:
+                self.store.fail(job["id"], error=str(exc), attempts=attempts)
+                log.error("job %d abandonné après %d essais : %s", job["id"], attempts, exc)
+            else:
+                retry = self.clock() + 300 * 2 ** (attempts - 1)
+                self.store.release(job["id"], error=str(exc), attempts=attempts, next_try_at=retry)
+                log.warning("job %d en échec sur %s (%s), nouvel essai à %s", job["id"], account.name, exc,
+                            time.ctime(retry))
+        else:
+            self.store.finish(job["id"], result, attempts, published_at=self.clock())
+            self.store.pause_account(account.name, 0, None)
+            log.info("publié sur %s : %s", account.name, result.get("url") or result.get("id"))
+
+    def tick(self, now: float | None = None) -> list[int]:
+        """Un tour du planificateur. Renvoie les ids des jobs lancés."""
+        now = now or self.clock()
+        started: list[int] = []
+        for account in self.cfg.accounts:
+            if not account.enabled:
+                continue
+            fut = self._inflight.get(account.name)
+            if fut is not None and not fut.done():
+                continue
+            if (self.store.account_state(account.name)["paused_until"] or 0) > now:
+                continue
+            expired = self.store.expire_old(account.name, now - account.max_age_days * 86400)
+            if expired:
+                log.info("%d clip(s) trop ancien(s) retiré(s) de la file de %s", expired, account.name)
+            zone = self.zone(account)
+            local_now = datetime.fromtimestamp(now, zone)
+            used = [(r["slot_at"], r["published_at"]) for r in self.store.used_slots(account.name, now - 2 * 86400)]
+            slot = due_slot(account, local_now, used, self.store.last_published(account.name))
+            if slot is None:
+                continue
+            job = self.pick(account, now)
+            if job is None or not self.store.claim(job["id"], slot):
+                continue
+            started.append(job["id"])
+            self._inflight[account.name] = self._executors[account.name].submit(self.run_job, account, job)
+        return started
 
     def purge_media(self) -> None:
         for clip in self.store.purgeable_clips(time.time() - 86400):
@@ -104,16 +180,46 @@ class Publisher:
             self.store.mark_purged(clip["id"])
 
     def loop(self) -> None:
+        last_purge = 0.0
         while not self._stop.is_set():
             try:
-                self.run_due()
-                self.purge_media()
+                self.tick()
+                if time.time() - last_purge > 3600:
+                    self.purge_media()
+                    last_purge = time.time()
             except Exception:
                 log.exception("erreur dans la boucle de publication")
             self._stop.wait(self.cfg.poll_seconds)
 
     def stop(self) -> None:
         self._stop.set()
+        for ex in self._executors.values():
+            ex.shutdown(wait=False, cancel_futures=True)
+
+    # ------------------------------------------------------------------ état
+    def status(self) -> dict:
+        now = self.clock()
+        sizes = self.store.queue_sizes()
+        counts = self.store.counts()
+        accounts, backlogs = [], []
+        for a in self.cfg.accounts:
+            state = self.store.account_state(a.name)
+            connected = platforms.is_connected(a, self.store)
+            paused = (state["paused_until"] or 0) > now
+            queued = sizes.get(a.name, 0)
+            days = queued / max(a.max_per_day, 1)
+            if a.enabled and connected and not paused:
+                backlogs.append(days)
+            accounts.append({
+                "name": a.name, "platform": a.platform, "enabled": a.enabled, "connected": connected,
+                "app_configured": platforms.env_ready(a.platform), "queued": queued, "backlog_days": round(days, 2),
+                "max_per_day": a.max_per_day, "counts": counts.get(a.name, {}),
+                "paused_until": state["paused_until"] if paused else None, "last_error": state["last_error"],
+                "next_slot": next_slot_time(a, datetime.fromtimestamp(now, self.zone(a))),
+                "last_published": self.store.last_published(a.name),
+            })
+        # Le PC ralentit seulement quand TOUS les comptes actifs ont assez de stock.
+        return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts}
 
 
 # ======================================================================== application FastAPI
@@ -126,9 +232,12 @@ def get_publisher() -> Publisher:
     return publisher
 
 
+def _valid(token: str) -> bool:
+    return bool(token) and hmac.compare_digest(token, require_env("VIDEOCAM_TOKEN"))
+
+
 def check_token(authorization: str = Header(default="")) -> None:
-    expected = require_env("VIDEOCAM_TOKEN")
-    if not hmac.compare_digest(authorization.removeprefix("Bearer ").strip(), expected):
+    if not _valid(authorization.removeprefix("Bearer ").strip()):
         raise HTTPException(status_code=401, detail="jeton invalide")
 
 
@@ -156,7 +265,10 @@ def health() -> dict:
 @app.post("/api/clips", dependencies=[Depends(check_token)])
 async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
                        pub: Publisher = Depends(get_publisher)) -> dict:
-    data = json.loads(meta)
+    try:
+        data = json.loads(meta)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"meta n'est pas du JSON : {exc}") from exc
     if not data.get("title"):
         raise HTTPException(400, "meta.title manquant")
     name = f"{secrets.token_urlsafe(16)}.mp4"  # nom non devinable : le dossier est public
@@ -164,29 +276,101 @@ async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
     with dest.open("wb") as f:
         while chunk := await file.read(1 << 20):
             f.write(chunk)
-    return {"file": name, "jobs": pub.enqueue(name, data)}
+    return pub.enqueue(name, data)
+
+
+@app.get("/api/status", dependencies=[Depends(check_token)])
+def status(pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.status()
 
 
 @app.get("/api/jobs", dependencies=[Depends(check_token)])
-def jobs(pub: Publisher = Depends(get_publisher)) -> list[dict]:
-    return pub.store.list_jobs()
+def jobs(status: str | None = None, account: str | None = None, limit: int = Query(100, le=1000),
+         pub: Publisher = Depends(get_publisher)) -> list[dict]:
+    return pub.store.list_jobs(limit=limit, status=status, account=account)
+
+
+@app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(check_token)])
+def retry_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.store.requeue(job_id):
+        raise HTTPException(409, "job introuvable ou pas en échec")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(check_token)])
+def cancel_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.store.cancel(job_id):
+        raise HTTPException(409, "job introuvable ou pas en file")
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{name}/resume", dependencies=[Depends(check_token)])
+def resume_account(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.cfg.account(name):
+        raise HTTPException(404, "compte inconnu")
+    pub.store.resume_account(name)
+    return {"ok": True}
+
+
+def _fmt_ts(ts: float | None, zone: ZoneInfo) -> str:
+    return datetime.fromtimestamp(ts, zone).strftime("%d/%m %H:%M") if ts else "—"
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard(key: str = "", pub: Publisher = Depends(get_publisher)) -> str:
+    if not _valid(key):
+        raise HTTPException(401, "clé invalide")
+    zone = ZoneInfo(pub.cfg.timezone)
+    st = pub.status()
+    esc = html.escape
+    rows = []
+    for a in st["accounts"]:
+        if not a["enabled"]:
+            state = "désactivé"
+        elif not a["connected"]:
+            state = f'<a href="/oauth/{esc(a["name"])}/start?key={esc(key)}">connecter</a>'
+        elif a["paused_until"]:
+            state = f"en pause jusqu'au {_fmt_ts(a['paused_until'], zone)}"
+        else:
+            state = "actif"
+        rows.append(f"<tr><td>{esc(a['name'])}</td><td>{a['platform']}</td><td>{state}</td>"
+                    f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a['counts'].get('done', 0)}</td>"
+                    f"<td>{a['counts'].get('failed', 0)}</td><td>{_fmt_ts(a['next_slot'], zone)}</td>"
+                    f"<td>{esc(a['last_error'] or '')}</td></tr>")
+    recent = []
+    for j in pub.store.list_jobs(limit=40):
+        url = (j["result"] or {}).get("url")
+        link = f'<a href="{esc(url)}">voir</a>' if url else ""
+        recent.append(f"<tr><td>{_fmt_ts(j['published_at'] or j['created_at'], zone)}</td><td>{esc(j['account'])}</td>"
+                      f"<td>{j['status']}</td><td>{j['score']:.0f}</td><td>{esc(j['title'] or '')}</td>"
+                      f"<td>{link} {esc((j['error'] or '')[:120])}</td></tr>")
+    style = ("body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;"
+             "margin-bottom:24px;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left}"
+             "th{background:#f4f4f4}")
+    return (f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
+            f"<h1>videocam — publication</h1><p>Stock minimal : {st['backlog_days']} jour(s)</p>"
+            "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>Publiés</th>"
+            "<th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th></tr>" + "".join(rows) + "</table>"
+            "<h2>Derniers jobs</h2><table><tr><th>Date</th><th>Compte</th><th>État</th><th>Score</th>"
+            "<th>Titre</th><th></th></tr>" + "".join(recent) + "</table>")
 
 
 def _redirect_uri(pub: Publisher, platform: str) -> str:
     return f"{pub.cfg.public_base_url.rstrip('/')}/oauth/{platform}/callback"
 
 
-@app.get("/oauth/{platform}/start")
-def oauth_start(platform: str, key: str, pub: Publisher = Depends(get_publisher)):
-    if not hmac.compare_digest(key, require_env("VIDEOCAM_TOKEN")):
+@app.get("/oauth/{name}/start")
+def oauth_start(name: str, key: str, pub: Publisher = Depends(get_publisher)):
+    if not _valid(key):
         raise HTTPException(401, "clé invalide")
+    account = pub.cfg.account(name)
+    if account is None:
+        raise HTTPException(404, "compte inconnu (voir `accounts` dans publisher.yaml)")
+    if not platforms.env_ready(account.platform):
+        raise HTTPException(400, f"identifiants de l'app {account.platform} absents de l'environnement du VPS")
     state = secrets.token_urlsafe(24)
-    pub.store.save_state(state, platform)
-    if platform == "tiktok":
-        return RedirectResponse(platforms.tiktok_authorize_url(_redirect_uri(pub, platform), state))
-    if platform == "instagram":
-        return RedirectResponse(platforms.instagram_authorize_url(_redirect_uri(pub, platform), state))
-    raise HTTPException(404, "plateforme inconnue (YouTube se connecte avec `videocam auth youtube`)")
+    pub.store.save_state(state, account.name)
+    return RedirectResponse(platforms.authorize_url(account.platform, _redirect_uri(pub, account.platform), state))
 
 
 @app.get("/oauth/{platform}/callback", response_class=HTMLResponse)
@@ -194,13 +378,11 @@ def oauth_callback(platform: str, code: str = "", state: str = "", error: str = 
                    pub: Publisher = Depends(get_publisher)):
     if error or not code:
         raise HTTPException(400, f"autorisation refusée : {error or 'pas de code'}")
-    if pub.store.pop_state(state) != platform:
+    account = pub.cfg.account(pub.store.pop_state(state) or "")
+    if account is None or account.platform != platform:
         raise HTTPException(400, "state OAuth invalide ou expiré")
-    if platform == "tiktok":
-        token = platforms.tiktok_exchange_code(code, _redirect_uri(pub, platform))
-    elif platform == "instagram":
-        token = platforms.instagram_exchange_code(code, _redirect_uri(pub, platform), pub.cfg.instagram.api_version)
-    else:
-        raise HTTPException(404, "plateforme inconnue")
-    pub.store.save_token(platform, token)
-    return f"<h1>{platform} connecté ✅</h1><p>Tu peux fermer cet onglet.</p>"
+    token = platforms.exchange_code(account, code, _redirect_uri(pub, platform))
+    pub.store.save_token(account.name, token)
+    pub.store.resume_account(account.name)
+    who = html.escape(str(token.get("username") or account.name))
+    return f"<h1>{html.escape(account.name)} connecté ✅</h1><p>Compte : {who}. Tu peux fermer cet onglet.</p>"

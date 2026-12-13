@@ -6,7 +6,7 @@ from videocam.ingest import plan_sections
 from videocam.highlights import (clip_budget, format_transcript, parse_clips, refine_clips,
                                  select_highlights, sentence_lines)
 from videocam.models import Clip, Segment, Transcript, VideoMeta, Word
-from videocam.publisher.scheduling import next_slot, social_caption, youtube_texts
+from videocam.publisher.scheduling import day_slots, due_slot, priority, social_caption, youtube_texts
 from videocam.reframe import Face, Sample, plan_crop
 from videocam.subtitles import ass_color, ass_time, build_ass, chunk_words, clip_words
 
@@ -168,14 +168,39 @@ def test_plan_crop_falls_back_to_blur_without_faces():
 
 # ------------------------------------------------------------------ planification
 
-def test_next_slot_respects_slots_and_daily_cap():
-    tz = "Europe/Paris"
-    sched = PlatformSchedule(slots=["12:30", "18:00"], max_per_day=1)
-    now = datetime(2026, 12, 2, 10, 0, tzinfo=ZoneInfo(tz))
-    first = next_slot(sched, [], tz, now=now)
-    assert datetime.fromtimestamp(first, ZoneInfo(tz)).strftime("%d %H:%M") == "02 12:30"
-    second = next_slot(sched, [first], tz, now=now)       # plafond 1/jour -> lendemain
-    assert datetime.fromtimestamp(second, ZoneInfo(tz)).strftime("%d %H:%M") == "03 12:30"
+TZ = ZoneInfo("Europe/Paris")
+
+
+def _at(day: int, hh: int, mm: int = 0) -> datetime:
+    return datetime(2026, 12, day, hh, mm, tzinfo=TZ)
+
+
+def test_day_slots_explicit_and_auto():
+    explicit = PlatformSchedule(slots=["18:00", "12:30"])
+    assert [d.strftime("%H:%M") for d in day_slots(explicit, _at(2, 0).date(), TZ)] == ["12:30", "18:00"]
+    auto = PlatformSchedule(window=("09:00", "21:00"), max_per_day=4)
+    assert [d.strftime("%H:%M") for d in day_slots(auto, _at(2, 0).date(), TZ)] == ["10:30", "13:30", "16:30", "19:30"]
+
+
+def test_due_slot_consumes_each_slot_once_and_caps_per_day():
+    sched = PlatformSchedule(slots=["12:30", "18:00"], max_per_day=2, min_gap_minutes=30, grace_minutes=120)
+    assert due_slot(sched, _at(2, 12, 0), [], None) is None                  # trop tôt
+    slot = due_slot(sched, _at(2, 12, 40), [], None)
+    assert datetime.fromtimestamp(slot, TZ).strftime("%H:%M") == "12:30"
+    used = [(slot, slot + 60)]
+    assert due_slot(sched, _at(2, 13, 30), used, slot + 60) is None          # déjà consommé
+    assert due_slot(sched, _at(2, 15, 0), [], None) is None                  # créneau de 12:30 hors délai
+    s2 = due_slot(sched, _at(2, 18, 5), used, slot + 60)
+    assert datetime.fromtimestamp(s2, TZ).strftime("%H:%M") == "18:00"
+    sched1 = sched.model_copy(update={"max_per_day": 1})
+    assert due_slot(sched1, _at(2, 18, 5), used, slot + 60) is None          # plafond du jour atteint
+    assert due_slot(sched, _at(2, 18, 5), used, _at(2, 18, 0).timestamp()) is None  # écart minimal
+
+
+def test_priority_prefers_fresh_high_scores():
+    assert priority(90, 0, 48) == 90
+    assert priority(90, 48, 48) == 45
+    assert priority(80, 1, 48) > priority(90, 30, 48)
 
 
 def test_captions():
@@ -184,6 +209,7 @@ def test_captions():
     title, desc, tags = youtube_texts(meta, True, True)
     assert title == "Un titre #Shorts" and "Source : Chaîne" in desc and tags == ["chat", "fun"]
     assert social_caption(meta, False).count("#") == 2
+    assert social_caption(meta, False, suffix="Abonne-toi").endswith("Abonne-toi")
 
 
 # ------------------------------------------------------------------ téléchargement partiel

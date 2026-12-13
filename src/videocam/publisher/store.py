@@ -1,4 +1,4 @@
-"""État du publisher (VPS) : clips reçus, file de publication par plateforme, jetons OAuth."""
+"""État du publisher (VPS) : clips reçus, file de publication par compte, jetons OAuth, état des comptes."""
 
 from __future__ import annotations
 
@@ -13,43 +13,91 @@ CREATE TABLE IF NOT EXISTS clips (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     file        TEXT NOT NULL,          -- nom du fichier dans data_dir/media (aléatoire, servi publiquement)
     meta        TEXT NOT NULL,
+    clip_key    TEXT,                   -- identifiant stable envoyé par le PC (idempotence)
+    score       REAL NOT NULL DEFAULT 0,
     created_at  REAL NOT NULL,
     purged      INTEGER NOT NULL DEFAULT 0
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_clips_key ON clips(clip_key) WHERE clip_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     clip_id       INTEGER NOT NULL REFERENCES clips(id),
-    platform      TEXT NOT NULL,
-    scheduled_at  REAL NOT NULL,        -- timestamp UTC
-    status        TEXT NOT NULL,        -- queued | running | done | failed
+    account       TEXT NOT NULL,
+    status        TEXT NOT NULL,        -- queued | running | done | failed | expired | cancelled
     attempts      INTEGER NOT NULL DEFAULT 0,
     next_try_at   REAL,
+    slot_at       REAL,                 -- créneau consommé par cette publication
+    published_at  REAL,
     result        TEXT,
     error         TEXT,
-    updated_at    REAL NOT NULL
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL,
+    UNIQUE(clip_id, account)
 );
-CREATE INDEX IF NOT EXISTS idx_jobs_due ON jobs(status, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_account ON jobs(account, status);
 CREATE TABLE IF NOT EXISTS tokens (
-    platform    TEXT PRIMARY KEY,
+    account     TEXT PRIMARY KEY,
     data        TEXT NOT NULL,
     updated_at  REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS oauth_states (
     state       TEXT PRIMARY KEY,
-    platform    TEXT NOT NULL,
+    account     TEXT NOT NULL,
     created_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts_state (
+    account       TEXT PRIMARY KEY,
+    paused_until  REAL,
+    last_error    TEXT,
+    updated_at    REAL NOT NULL
+);
 """
+
+ACTIVE = ("queued", "running")
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_v1(conn: sqlite3.Connection) -> None:
+    """Schéma v1 (jobs.platform + horaires fixes) -> v2 (comptes + file à la demande)."""
+    if "jobs" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} \
+            and "platform" in _columns(conn, "jobs"):
+        conn.execute("ALTER TABLE jobs RENAME TO jobs_v1")
+        conn.execute("DROP INDEX IF EXISTS idx_jobs_due")
+    if "clips" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        cols = _columns(conn, "clips")
+        if "clip_key" not in cols:
+            conn.execute("ALTER TABLE clips ADD COLUMN clip_key TEXT")
+        if "score" not in cols:
+            conn.execute("ALTER TABLE clips ADD COLUMN score REAL NOT NULL DEFAULT 0")
+            conn.execute("UPDATE clips SET score = COALESCE(json_extract(meta, '$.score'), 0)")
+    for table, old in (("tokens", "platform"), ("oauth_states", "platform")):
+        if table in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} \
+                and old in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO account")
 
 
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        _migrate_v1(self.conn)
         self.conn.executescript(SCHEMA)
+        if "jobs_v1" in {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+            now = time.time()
+            self.conn.execute(
+                """INSERT OR IGNORE INTO jobs(clip_id, account, status, attempts, result, error, published_at,
+                                              created_at, updated_at)
+                   SELECT clip_id, platform, CASE status WHEN 'running' THEN 'queued' ELSE status END, attempts,
+                          result, error, CASE status WHEN 'done' THEN updated_at END, ?, updated_at FROM jobs_v1""",
+                (now,))
+            self.conn.execute("DROP TABLE jobs_v1")
+        self.conn.commit()
 
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -61,44 +109,16 @@ class Store:
         with self._lock:
             return self.conn.execute(sql, params).fetchall()
 
-    # clips & jobs ------------------------------------------------------------
+    # clips -------------------------------------------------------------------
+    def clip_by_key(self, clip_key: str) -> sqlite3.Row | None:
+        rows = self._all("SELECT * FROM clips WHERE clip_key=?", (clip_key,))
+        return rows[0] if rows else None
+
     def add_clip(self, file: str, meta: dict) -> int:
-        return int(self._exec("INSERT INTO clips(file, meta, created_at) VALUES (?,?,?)",
-                              (file, json.dumps(meta, ensure_ascii=False), time.time())).lastrowid)
-
-    def add_job(self, clip_id: int, platform: str, scheduled_at: float) -> int:
         return int(self._exec(
-            "INSERT INTO jobs(clip_id, platform, scheduled_at, status, updated_at) VALUES (?,?,?,?,?)",
-            (clip_id, platform, scheduled_at, "queued", time.time())).lastrowid)
-
-    def scheduled_times(self, platform: str) -> list[float]:
-        rows = self._all("SELECT scheduled_at FROM jobs WHERE platform=? AND status != 'failed'", (platform,))
-        return [r["scheduled_at"] for r in rows]
-
-    def due_jobs(self, now: float, limit: int = 5) -> list[sqlite3.Row]:
-        return self._all(
-            """SELECT j.*, c.file, c.meta FROM jobs j JOIN clips c ON c.id = j.clip_id
-               WHERE j.status='queued' AND j.scheduled_at <= ? AND (j.next_try_at IS NULL OR j.next_try_at <= ?)
-               ORDER BY j.scheduled_at LIMIT ?""", (now, now, limit))
-
-    def set_job(self, job_id: int, status: str, *, result: dict | None = None, error: str | None = None,
-                attempts: int | None = None, next_try_at: float | None = None) -> None:
-        self._exec(
-            """UPDATE jobs SET status=?, result=COALESCE(?, result), error=?, attempts=COALESCE(?, attempts),
-               next_try_at=?, updated_at=? WHERE id=?""",
-            (status, json.dumps(result) if result is not None else None, error, attempts, next_try_at,
-             time.time(), job_id))
-
-    def reset_running(self) -> None:
-        """Au démarrage : un job resté 'running' (crash) repasse en file."""
-        self._exec("UPDATE jobs SET status='queued' WHERE status='running'")
-
-    def list_jobs(self, limit: int = 100) -> list[dict]:
-        rows = self._all(
-            """SELECT j.id, j.platform, j.scheduled_at, j.status, j.attempts, j.result, j.error,
-                      json_extract(c.meta, '$.title') AS title
-               FROM jobs j JOIN clips c ON c.id=j.clip_id ORDER BY j.scheduled_at DESC LIMIT ?""", (limit,))
-        return [dict(r) for r in rows]
+            "INSERT INTO clips(file, meta, clip_key, score, created_at) VALUES (?,?,?,?,?)",
+            (file, json.dumps(meta, ensure_ascii=False), meta.get("clip_key"), float(meta.get("score") or 0),
+             time.time())).lastrowid)
 
     def purgeable_clips(self, older_than: float) -> list[sqlite3.Row]:
         return self._all(
@@ -109,23 +129,141 @@ class Store:
     def mark_purged(self, clip_id: int) -> None:
         self._exec("UPDATE clips SET purged=1 WHERE id=?", (clip_id,))
 
-    # tokens ------------------------------------------------------------------
-    def get_token(self, platform: str) -> dict | None:
-        rows = self._all("SELECT data FROM tokens WHERE platform=?", (platform,))
+    # jobs --------------------------------------------------------------------
+    def add_job(self, clip_id: int, account: str) -> int:
+        now = time.time()
+        return int(self._exec(
+            "INSERT OR IGNORE INTO jobs(clip_id, account, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (clip_id, account, "queued", now, now)).lastrowid)
+
+    def jobs_for_clip(self, clip_id: int) -> list[dict]:
+        return [dict(r) for r in self._all("SELECT id, account, status FROM jobs WHERE clip_id=?", (clip_id,))]
+
+    def queue_sizes(self) -> dict[str, int]:
+        rows = self._all("SELECT account, COUNT(*) AS n FROM jobs WHERE status='queued' GROUP BY account")
+        return {r["account"]: r["n"] for r in rows}
+
+    def candidates(self, account: str, now: float) -> list[sqlite3.Row]:
+        """Jobs publiables tout de suite pour ce compte (le tri par priorité est fait par l'appelant)."""
+        return self._all(
+            """SELECT j.*, c.file, c.meta, c.score, c.created_at AS clip_created_at
+               FROM jobs j JOIN clips c ON c.id = j.clip_id
+               WHERE j.account=? AND j.status='queued' AND (j.next_try_at IS NULL OR j.next_try_at <= ?)""",
+            (account, now))
+
+    def job(self, job_id: int) -> sqlite3.Row | None:
+        rows = self._all("""SELECT j.*, c.file, c.meta, c.score FROM jobs j JOIN clips c ON c.id=j.clip_id
+                            WHERE j.id=?""", (job_id,))
+        return rows[0] if rows else None
+
+    def claim(self, job_id: int, slot_at: float) -> bool:
+        """Passe un job en cours sur un créneau ; False si quelqu'un l'a pris entre-temps."""
+        cur = self._exec("UPDATE jobs SET status='running', slot_at=?, updated_at=? WHERE id=? AND status='queued'",
+                         (slot_at, time.time(), job_id))
+        return cur.rowcount == 1
+
+    def finish(self, job_id: int, result: dict, attempts: int, published_at: float | None = None) -> None:
+        now = time.time()
+        self._exec("""UPDATE jobs SET status='done', result=?, error=NULL, attempts=?, published_at=?, updated_at=?
+                      WHERE id=?""", (json.dumps(result), attempts, published_at or now, now, job_id))
+
+    def release(self, job_id: int, *, error: str, attempts: int, next_try_at: float | None) -> None:
+        """Échec temporaire : le job retourne en file et rend son créneau."""
+        self._exec("""UPDATE jobs SET status='queued', slot_at=NULL, error=?, attempts=?, next_try_at=?, updated_at=?
+                      WHERE id=?""", (error, attempts, next_try_at, time.time(), job_id))
+
+    def fail(self, job_id: int, *, error: str, attempts: int, status: str = "failed") -> None:
+        self._exec("UPDATE jobs SET status=?, slot_at=NULL, error=?, attempts=?, updated_at=? WHERE id=?",
+                   (status, error, attempts, time.time(), job_id))
+
+    def requeue(self, job_id: int) -> bool:
+        cur = self._exec("""UPDATE jobs SET status='queued', attempts=0, next_try_at=NULL, error=NULL, updated_at=?
+                            WHERE id=? AND status IN ('failed','expired','cancelled')""", (time.time(), job_id))
+        return cur.rowcount == 1
+
+    def cancel(self, job_id: int) -> bool:
+        cur = self._exec("UPDATE jobs SET status='cancelled', updated_at=? WHERE id=? AND status='queued'",
+                         (time.time(), job_id))
+        return cur.rowcount == 1
+
+    def expire_old(self, account: str, older_than: float) -> int:
+        return self._exec(
+            """UPDATE jobs SET status='expired', updated_at=? WHERE account=? AND status='queued'
+               AND clip_id IN (SELECT id FROM clips WHERE created_at < ?)""",
+            (time.time(), account, older_than)).rowcount
+
+    def used_slots(self, account: str, since: float) -> list[sqlite3.Row]:
+        """Publications (faites ou en cours) depuis `since` : créneau et date effective."""
+        return self._all(
+            """SELECT slot_at, published_at, status FROM jobs WHERE account=? AND status IN ('done','running')
+               AND COALESCE(slot_at, published_at) >= ?""", (account, since))
+
+    def last_published(self, account: str) -> float | None:
+        rows = self._all("SELECT MAX(published_at) AS t FROM jobs WHERE account=? AND status='done'", (account,))
+        return rows[0]["t"] if rows else None
+
+    def reset_running(self) -> None:
+        """Au démarrage : un job resté 'running' (crash) repasse en file."""
+        self._exec("UPDATE jobs SET status='queued', slot_at=NULL WHERE status='running'")
+
+    def list_jobs(self, limit: int = 100, status: str | None = None, account: str | None = None) -> list[dict]:
+        where, params = [], []
+        if status:
+            where.append("j.status=?")
+            params.append(status)
+        if account:
+            where.append("j.account=?")
+            params.append(account)
+        sql = f"""SELECT j.id, j.account, j.status, j.attempts, j.slot_at, j.published_at, j.result, j.error,
+                         c.score, json_extract(c.meta, '$.title') AS title, c.created_at
+                  FROM jobs j JOIN clips c ON c.id=j.clip_id
+                  {'WHERE ' + ' AND '.join(where) if where else ''}
+                  ORDER BY COALESCE(j.published_at, j.updated_at) DESC LIMIT ?"""
+        rows = self._all(sql, (*params, limit))
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["result"] = json.loads(d["result"]) if d["result"] else None
+            out.append(d)
+        return out
+
+    def counts(self) -> dict[str, dict[str, int]]:
+        out: dict[str, dict[str, int]] = {}
+        for r in self._all("SELECT account, status, COUNT(*) AS n FROM jobs GROUP BY account, status"):
+            out.setdefault(r["account"], {})[r["status"]] = r["n"]
+        return out
+
+    # comptes -----------------------------------------------------------------
+    def pause_account(self, account: str, until: float, error: str) -> None:
+        self._exec("""INSERT INTO accounts_state(account, paused_until, last_error, updated_at) VALUES (?,?,?,?)
+                      ON CONFLICT(account) DO UPDATE SET paused_until=excluded.paused_until,
+                        last_error=excluded.last_error, updated_at=excluded.updated_at""",
+                   (account, until, error, time.time()))
+
+    def resume_account(self, account: str) -> None:
+        self._exec("UPDATE accounts_state SET paused_until=NULL, updated_at=? WHERE account=?", (time.time(), account))
+
+    def account_state(self, account: str) -> dict:
+        rows = self._all("SELECT paused_until, last_error FROM accounts_state WHERE account=?", (account,))
+        return dict(rows[0]) if rows else {"paused_until": None, "last_error": None}
+
+    # jetons ------------------------------------------------------------------
+    def get_token(self, account: str) -> dict | None:
+        rows = self._all("SELECT data FROM tokens WHERE account=?", (account,))
         return json.loads(rows[0]["data"]) if rows else None
 
-    def save_token(self, platform: str, data: dict) -> None:
-        self._exec("""INSERT INTO tokens(platform, data, updated_at) VALUES (?,?,?)
-                      ON CONFLICT(platform) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
-                   (platform, json.dumps(data), time.time()))
+    def save_token(self, account: str, data: dict) -> None:
+        self._exec("""INSERT INTO tokens(account, data, updated_at) VALUES (?,?,?)
+                      ON CONFLICT(account) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+                   (account, json.dumps(data), time.time()))
 
-    def save_state(self, state: str, platform: str) -> None:
-        self._exec("INSERT INTO oauth_states(state, platform, created_at) VALUES (?,?,?)",
-                   (state, platform, time.time()))
+    def save_state(self, state: str, account: str) -> None:
+        self._exec("INSERT INTO oauth_states(state, account, created_at) VALUES (?,?,?)",
+                   (state, account, time.time()))
 
     def pop_state(self, state: str) -> str | None:
-        rows = self._all("SELECT platform, created_at FROM oauth_states WHERE state=?", (state,))
+        rows = self._all("SELECT account, created_at FROM oauth_states WHERE state=?", (state,))
         self._exec("DELETE FROM oauth_states WHERE state=? OR created_at < ?", (state, time.time() - 3600))
         if rows and time.time() - rows[0]["created_at"] < 900:
-            return rows[0]["platform"]
+            return rows[0]["account"]
         return None

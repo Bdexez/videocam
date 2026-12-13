@@ -32,11 +32,11 @@ def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
 
 
 @app.command()
-def process(url: str, config: Path = ConfigOpt, lang: str = typer.Option(None, help="langue forcée (fr, en...)"),
+def process(url: str = typer.Argument(..., help="URL YouTube ou fichier vidéo local"), config: Path = ConfigOpt, lang: str = typer.Option(None, help="langue forcée (fr, en...)"),
             force: bool = typer.Option(False, help="retraiter même si déjà fait"),
             ship: bool = typer.Option(True, help="envoyer ensuite au VPS si configuré"),
             verbose: bool = False) -> None:
-    """Traite une seule vidéo YouTube."""
+    """Traite une seule vidéo (URL YouTube ou fichier local)."""
     from .config import load_worker_config
     from .pipeline import Pipeline
 
@@ -59,9 +59,43 @@ def ship(config: Path = ConfigOpt, verbose: bool = False) -> None:
     typer.echo(f"{Pipeline(load_worker_config(config)).ship_pending()} clip(s) envoyé(s)")
 
 
+@app.command()
+def status(config: Path = ConfigOpt) -> None:
+    """État du VPS : comptes connectés, files d'attente, prochains créneaux, erreurs."""
+    from datetime import datetime
+
+    from .config import load_worker_config
+    from .shipper import Shipper
+
+    cfg = load_worker_config(config)
+    if not cfg.shipper.vps_url:
+        raise typer.BadParameter("shipper.vps_url n'est pas renseigné dans la config")
+    st = Shipper(cfg.shipper).status()
+
+    def fmt(ts):
+        return datetime.fromtimestamp(ts).strftime("%d/%m %H:%M") if ts else "—"
+
+    typer.echo(f"Stock minimal des comptes actifs : {st['backlog_days']} jour(s)")
+    for a in st["accounts"]:
+        if not a["enabled"]:
+            state = "désactivé"
+        elif not a["connected"]:
+            state = f"NON CONNECTÉ -> {cfg.shipper.vps_url.rstrip('/')}/oauth/{a['name']}/start?key=<jeton>"
+        elif a["paused_until"]:
+            state = f"en pause jusqu'au {fmt(a['paused_until'])}"
+        else:
+            state = "actif"
+        typer.echo(f"• {a['name']:<14} {a['platform']:<9} {state}")
+        typer.echo(f"    en file {a['queued']} ({a['backlog_days']} j) · publiés {a['counts'].get('done', 0)}"
+                   f" · échecs {a['counts'].get('failed', 0)} · prochain créneau {fmt(a['next_slot'])}")
+        if a["last_error"]:
+            typer.echo(f"    dernière erreur : {a['last_error']}")
+
+
 @app.command("auth-youtube")
 def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
-    """Connexion YouTube une fois, en local : affiche le refresh token à mettre sur le VPS."""
+    """Ancien mode : connexion YouTube en local, affiche le refresh token à mettre sur le VPS.
+    Préfère `https://<vps>/oauth/<compte>/start?key=<jeton>` (plusieurs chaînes possibles)."""
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     from .publisher.platforms import YOUTUBE_SCOPES
@@ -106,7 +140,17 @@ def doctor(config: Path = ConfigOpt) -> None:
     if cfg:
         device, compute = _resolve_device(cfg.transcribe)
         typer.echo(f"• transcription : {cfg.transcribe.model} sur {device} ({compute})")
-        typer.echo(f"• chaînes surveillées : {len(cfg.sources.channels)}")
+        typer.echo(f"• chaînes surveillées : {len(cfg.sources.channels)}, dossiers locaux : {len(cfg.sources.local_dirs)}")
+        typer.echo(f"• téléchargement : {cfg.ingest.download_mode}, rendus parallèles : {cfg.render.workers}")
+        if cfg.shipper.vps_url and os.environ.get(cfg.shipper.token_env):
+            try:
+                from .shipper import Shipper
+
+                st = Shipper(cfg.shipper).status()
+                ok = sum(1 for a in st["accounts"] if a["enabled"] and a["connected"])
+                typer.echo(f"✔ VPS joignable, {ok} compte(s) connecté(s)")
+            except Exception as exc:
+                typer.echo(f"✘ VPS injoignable : {exc}")
 
 
 if __name__ == "__main__":

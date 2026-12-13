@@ -1,34 +1,98 @@
 """Clients des API officielles de publication : YouTube Data API v3, TikTok Content Posting API,
-Instagram API (connexion Instagram). Chaque `publish_*` renvoie {"id": ..., "url": ...}
-ou lève une exception (le worker gère les nouvelles tentatives).
+Instagram API (connexion Instagram). Chaque `publish_*` renvoie {"id": ..., "url": ...} ou lève :
+
+- PermanentError : ce clip ne passera jamais sur ce compte (contenu refusé...) -> abandon du job ;
+- AccountError   : le compte est bloqué (quota, jeton expiré, anti-spam...) -> pause du compte,
+                   le clip reste en file ;
+- toute autre exception : erreur passagère -> nouvel essai plus tard.
+
+Les jetons sont stockés par compte dans la base du publisher, ce qui permet plusieurs comptes par plateforme.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 
-from ..config import InstagramPublish, TikTokPublish, YouTubePublish, require_env
+from ..config import AccountConfig, require_env
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 
 class PermanentError(RuntimeError):
-    """Erreur qui ne sert à rien de retenter (contenu refusé, compte non autorisé...)."""
+    """Erreur qui ne sert à rien de retenter pour ce clip (contenu refusé...)."""
+
+
+class AccountError(RuntimeError):
+    """Le compte ne peut plus publier pour l'instant : on le met en pause sans pénaliser le clip."""
+
+    def __init__(self, message: str, pause_s: float = 3600, reconnect: bool = False):
+        super().__init__(message)
+        self.pause_s = pause_s
+        self.reconnect = reconnect
+
+
+def _until_pacific_midnight() -> float:
+    """Les quotas de l'API YouTube se réinitialisent à minuit, heure du Pacifique."""
+    now = datetime.now(ZoneInfo("America/Los_Angeles"))
+    reset = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return (reset - now).total_seconds()
 
 
 # =============================================================================== YouTube
 
 YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 
-def publish_youtube(path: Path, title: str, description: str, tags: list[str], cfg: YouTubePublish) -> dict:
+def youtube_authorize_url(redirect_uri: str, state: str) -> str:
+    params = {"client_id": require_env("YOUTUBE_CLIENT_ID"), "redirect_uri": redirect_uri,
+              "response_type": "code", "scope": " ".join(YOUTUBE_SCOPES), "access_type": "offline",
+              "prompt": "consent", "include_granted_scopes": "true", "state": state}
+    return f"{GOOGLE_AUTH}?{urlencode(params)}"
+
+
+def youtube_exchange_code(code: str, redirect_uri: str) -> dict:
+    r = httpx.post(GOOGLE_TOKEN, timeout=30, data={
+        "code": code, "client_id": require_env("YOUTUBE_CLIENT_ID"),
+        "client_secret": require_env("YOUTUBE_CLIENT_SECRET"), "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code"})
+    r.raise_for_status()
+    tok = r.json()
+    if not tok.get("refresh_token"):
+        raise RuntimeError("Google n'a pas renvoyé de refresh token (révoque l'accès de l'app puis recommence)")
+    return {"refresh_token": tok["refresh_token"], "connected_at": time.time()}
+
+
+def _youtube_refresh_token(account: AccountConfig, store: Store) -> str:
+    tok = store.get_token(account.name)
+    if tok and tok.get("refresh_token"):
+        return tok["refresh_token"]
+    if account.refresh_token_env and os.environ.get(account.refresh_token_env):
+        return os.environ[account.refresh_token_env]
+    raise AccountError(f"YouTube non connecté : ouvrir /oauth/{account.name}/start", pause_s=6 * 3600, reconnect=True)
+
+
+def _youtube_error_reason(exc) -> str:
+    try:
+        body = json.loads(exc.content.decode())
+        return (body.get("error", {}).get("errors") or [{}])[0].get("reason", "")
+    except Exception:
+        return ""
+
+
+def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Store) -> dict:
+    from google.auth.exceptions import RefreshError
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.errors import HttpError
@@ -36,26 +100,39 @@ def publish_youtube(path: Path, title: str, description: str, tags: list[str], c
 
     creds = Credentials(
         token=None,
-        refresh_token=require_env("YOUTUBE_REFRESH_TOKEN"),
+        refresh_token=_youtube_refresh_token(account, store),
         client_id=require_env("YOUTUBE_CLIENT_ID"),
         client_secret=require_env("YOUTUBE_CLIENT_SECRET"),
-        token_uri="https://oauth2.googleapis.com/token",
+        token_uri=GOOGLE_TOKEN,
         scopes=YOUTUBE_SCOPES,
     )
-    youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
     body = {
-        "snippet": {"title": title, "description": description, "tags": tags, "categoryId": cfg.category_id},
-        "status": {"privacyStatus": cfg.privacy, "selfDeclaredMadeForKids": False},
+        "snippet": {"title": texts["title"], "description": texts["description"], "tags": texts["tags"],
+                    "categoryId": account.category_id},
+        "status": {"privacyStatus": account.privacy, "selfDeclaredMadeForKids": False},
     }
-    media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = None
     try:
+        youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
+        media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+        request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+        response = None
         while response is None:
             _, response = request.next_chunk(num_retries=3)
+    except RefreshError as exc:
+        raise AccountError(f"jeton YouTube refusé, reconnecter le compte : {exc}", 6 * 3600, reconnect=True) from exc
     except HttpError as exc:
-        if exc.resp.status in (400, 403):
-            raise PermanentError(f"YouTube a refusé l'upload : {exc}") from exc
+        reason = _youtube_error_reason(exc)
+        status = exc.resp.status
+        if reason in {"quotaExceeded", "dailyLimitExceeded"}:
+            raise AccountError(f"quota YouTube épuisé ({reason})", _until_pacific_midnight()) from exc
+        if reason == "uploadLimitExceeded":
+            raise AccountError("limite d'uploads YouTube atteinte pour la chaîne", 12 * 3600) from exc
+        if reason in {"rateLimitExceeded", "userRateLimitExceeded"} or status == 429:
+            raise AccountError(f"YouTube limite le débit ({reason})", 1800) from exc
+        if status == 401 or reason in {"authError", "youtubeSignupRequired", "forbidden"}:
+            raise AccountError(f"compte YouTube non autorisé ({reason or status})", 6 * 3600, reconnect=True) from exc
+        if status in (400, 403):
+            raise PermanentError(f"YouTube a refusé l'upload ({reason}) : {exc}") from exc
         raise
     video_id = response["id"]
     return {"id": video_id, "url": f"https://youtube.com/shorts/{video_id}"}
@@ -65,6 +142,14 @@ def publish_youtube(path: Path, title: str, description: str, tags: list[str], c
 
 TIKTOK_API = "https://open.tiktokapis.com"
 TIKTOK_SCOPES = "user.info.basic,video.publish"
+TIKTOK_ACCOUNT_ERRORS = {
+    "spam_risk_too_many_posts": 6 * 3600,
+    "spam_risk_user_banned_from_posting": 24 * 3600,
+    "reached_active_user_cap": 6 * 3600,
+    "rate_limit_exceeded": 1800,
+    "unaudited_client_can_only_post_to_private_accounts": 24 * 3600,
+}
+TIKTOK_AUTH_ERRORS = {"access_token_invalid", "scope_not_authorized", "scope_permission_missed"}
 
 
 def tiktok_authorize_url(redirect_uri: str, state: str) -> str:
@@ -91,13 +176,16 @@ def tiktok_exchange_code(code: str, redirect_uri: str) -> dict:
     return _tiktok_token_request({"code": code, "grant_type": "authorization_code", "redirect_uri": redirect_uri})
 
 
-def _tiktok_access_token(store: Store) -> str:
-    tok = store.get_token("tiktok")
+def _tiktok_access_token(account: AccountConfig, store: Store) -> str:
+    tok = store.get_token(account.name)
     if not tok:
-        raise PermanentError("TikTok non connecté : ouvrir /oauth/tiktok/start")
+        raise AccountError(f"TikTok non connecté : ouvrir /oauth/{account.name}/start", 6 * 3600, reconnect=True)
     if tok["expires_at"] - time.time() < 300:
-        tok = _tiktok_token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
-        store.save_token("tiktok", tok)
+        try:
+            tok = _tiktok_token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
+        except (httpx.HTTPStatusError, RuntimeError) as exc:
+            raise AccountError(f"renouvellement du jeton TikTok impossible : {exc}", 6 * 3600, reconnect=True) from exc
+        store.save_token(account.name, tok)
     return tok["access_token"]
 
 
@@ -105,36 +193,47 @@ def _tiktok_post(client: httpx.Client, path: str, payload: dict) -> dict:
     r = client.post(path, json=payload)
     body = r.json() if r.content else {}
     err = (body.get("error") or {})
-    if r.status_code >= 400 or err.get("code") not in (None, "ok"):
-        msg = f"TikTok {path} -> {r.status_code} {err.get('code')} {err.get('message')}"
-        if err.get("code") in {"spam_risk_too_many_posts", "rate_limit_exceeded", "reached_active_user_cap",
-                               "internal_error"}:
+    code = err.get("code")
+    if r.status_code >= 400 or code not in (None, "ok"):
+        msg = f"TikTok {path} -> {r.status_code} {code} {err.get('message')}"
+        if code in TIKTOK_ACCOUNT_ERRORS:
+            raise AccountError(msg, TIKTOK_ACCOUNT_ERRORS[code])
+        if code in TIKTOK_AUTH_ERRORS or r.status_code == 401:
+            raise AccountError(msg, 6 * 3600, reconnect=True)
+        if code == "internal_error" or r.status_code >= 500:
             raise RuntimeError(msg)
         raise PermanentError(msg)
     return body.get("data", {})
 
 
-def publish_tiktok(path: Path, caption: str, cfg: TikTokPublish, store: Store) -> dict:
-    token = _tiktok_access_token(store)
-    size = path.stat().st_size
+def tiktok_chunks(size: int) -> tuple[int, int]:
+    """(taille de morceau, nombre de morceaux) selon les règles TikTok : 5-64 Mo, le dernier absorbe le reste."""
     if size <= 64 * 1024 * 1024:
-        chunk_size, total_chunks = size, 1
-    else:
-        chunk_size = 10 * 1024 * 1024
-        total_chunks = size // chunk_size  # le dernier morceau absorbe le reste
+        return size, 1
+    chunk = 10 * 1024 * 1024
+    return chunk, size // chunk
+
+
+def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store, duration: float = 0.0) -> dict:
+    token = _tiktok_access_token(account, store)
+    size = path.stat().st_size
+    chunk_size, total_chunks = tiktok_chunks(size)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
     with httpx.Client(base_url=TIKTOK_API, headers=headers, timeout=60) as client:
         creator = _tiktok_post(client, "/v2/post/publish/creator_info/query/", {})
         options = creator.get("privacy_level_options") or []
-        if options and cfg.privacy_level not in options:
-            raise PermanentError(f"niveau de confidentialité {cfg.privacy_level} refusé, options : {options}")
+        if options and account.privacy_level not in options:
+            raise AccountError(f"niveau {account.privacy_level} refusé par TikTok, options : {options}", 24 * 3600)
+        max_dur = creator.get("max_video_post_duration_sec")
+        if max_dur and duration and duration > max_dur:
+            raise PermanentError(f"clip de {duration:.0f}s > durée max TikTok du compte ({max_dur}s)")
         init = _tiktok_post(client, "/v2/post/publish/video/init/", {
             "post_info": {
-                "title": caption[:2200],
-                "privacy_level": cfg.privacy_level,
-                "disable_comment": cfg.disable_comment,
-                "disable_duet": cfg.disable_duet,
-                "disable_stitch": cfg.disable_stitch,
+                "title": texts["caption"][:2200],
+                "privacy_level": account.privacy_level,
+                "disable_comment": account.disable_comment or bool(creator.get("comment_disabled")),
+                "disable_duet": account.disable_duet or bool(creator.get("duet_disabled")),
+                "disable_stitch": account.disable_stitch or bool(creator.get("stitch_disabled")),
                 "video_cover_timestamp_ms": 1000,
             },
             "source_info": {"source": "FILE_UPLOAD", "video_size": size,
@@ -159,9 +258,9 @@ def publish_tiktok(path: Path, caption: str, cfg: TikTokPublish, store: Store) -
             status = _tiktok_post(client, "/v2/post/publish/status/fetch/", {"publish_id": publish_id})
             state = status.get("status")
             if state == "PUBLISH_COMPLETE":
-                post_ids = status.get("publicaly_available_post_id") or []
+                post_ids = status.get("publicaly_available_post_id") or []  # orthographe de l'API TikTok
                 return {"id": str(post_ids[0]) if post_ids else publish_id, "publish_id": publish_id,
-                        "privacy": cfg.privacy_level}
+                        "privacy": account.privacy_level}
             if state == "FAILED":
                 raise PermanentError(f"TikTok a rejeté la vidéo : {status.get('fail_reason')}")
             time.sleep(5)
@@ -172,6 +271,8 @@ def publish_tiktok(path: Path, caption: str, cfg: TikTokPublish, store: Store) -
 
 IG_GRAPH = "https://graph.instagram.com"
 IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+IG_TOKEN_ERRORS = {190, 102}
+IG_RATE_ERRORS = {4, 17, 32, 613, 9}
 
 
 def instagram_authorize_url(redirect_uri: str, state: str) -> str:
@@ -198,30 +299,60 @@ def instagram_exchange_code(code: str, redirect_uri: str, api_version: str) -> d
             "user_id": str(me.get("user_id") or me.get("id")), "username": me.get("username")}
 
 
-def _instagram_token(store: Store) -> dict:
-    tok = store.get_token("instagram")
+def _instagram_token(account: AccountConfig, store: Store) -> dict:
+    tok = store.get_token(account.name)
     if not tok:
-        raise PermanentError("Instagram non connecté : ouvrir /oauth/instagram/start")
+        raise AccountError(f"Instagram non connecté : ouvrir /oauth/{account.name}/start", 6 * 3600, reconnect=True)
+    if tok["expires_at"] < time.time():
+        raise AccountError("jeton Instagram expiré : reconnecter le compte", 6 * 3600, reconnect=True)
     if tok["expires_at"] - time.time() < 10 * 86400:  # jeton longue durée : 60 jours, on renouvelle avant
         r = httpx.get(f"{IG_GRAPH}/refresh_access_token", timeout=30,
                       params={"grant_type": "ig_refresh_token", "access_token": tok["access_token"]})
-        r.raise_for_status()
-        new = r.json()
-        tok |= {"access_token": new["access_token"], "expires_at": time.time() + new.get("expires_in", 5184000)}
-        store.save_token("instagram", tok)
+        if r.status_code < 400:
+            new = r.json()
+            tok |= {"access_token": new["access_token"], "expires_at": time.time() + new.get("expires_in", 5184000)}
+            store.save_token(account.name, tok)
+        else:
+            log.warning("renouvellement du jeton Instagram %s refusé : %s", account.name, r.text[:200])
     return tok
 
 
-def publish_instagram(video_url: str, caption: str, cfg: InstagramPublish, store: Store) -> dict:
-    tok = _instagram_token(store)
-    base = f"{IG_GRAPH}/{cfg.api_version}"
+def _ig_raise(r: httpx.Response, what: str) -> None:
+    if r.status_code < 400:
+        return
+    try:
+        err = r.json().get("error", {})
+    except ValueError:
+        err = {}
+    code = err.get("code")
+    msg = f"{what} : {err.get('message') or r.text[:300]}"
+    if code in IG_TOKEN_ERRORS:
+        raise AccountError(msg, 6 * 3600, reconnect=True)
+    if code in IG_RATE_ERRORS or r.status_code == 429:
+        raise AccountError(msg, 3600)
+    if r.status_code >= 500 or err.get("is_transient"):
+        raise RuntimeError(msg)
+    raise PermanentError(msg)
+
+
+def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store: Store) -> dict:
+    tok = _instagram_token(account, store)
+    base = f"{IG_GRAPH}/{account.api_version}"
     auth = {"access_token": tok["access_token"]}
     with httpx.Client(timeout=60) as client:
+        # Plafond de publications par API sur 24 h glissantes : on vérifie avant d'envoyer.
+        r = client.get(f"{base}/{tok['user_id']}/content_publishing_limit",
+                       params={**auth, "fields": "quota_usage,config"})
+        if r.status_code < 400:
+            data = (r.json().get("data") or [{}])[0]
+            total = (data.get("config") or {}).get("quota_total")
+            if total and data.get("quota_usage", 0) >= total:
+                raise AccountError(f"plafond Instagram atteint ({data['quota_usage']}/{total} sur 24 h)", 3 * 3600)
+
         r = client.post(f"{base}/{tok['user_id']}/media", data={
-            **auth, "media_type": "REELS", "video_url": video_url, "caption": caption[:2200],
-            "share_to_feed": str(cfg.share_to_feed).lower()})
-        if r.status_code >= 400:
-            raise PermanentError(f"création du conteneur Instagram refusée : {r.text[:500]}")
+            **auth, "media_type": "REELS", "video_url": video_url, "caption": texts["caption"][:2200],
+            "share_to_feed": str(account.share_to_feed).lower()})
+        _ig_raise(r, "création du conteneur Instagram")
         container = r.json()["id"]
 
         deadline = time.time() + 900
@@ -237,17 +368,41 @@ def publish_instagram(video_url: str, caption: str, cfg: InstagramPublish, store
             raise RuntimeError("Instagram : traitement toujours en cours après 15 min")
 
         r = client.post(f"{base}/{tok['user_id']}/media_publish", data={**auth, "creation_id": container})
-        if r.status_code >= 400:
-            raise RuntimeError(f"publication Instagram : {r.text[:500]}")
+        _ig_raise(r, "publication Instagram")
         media_id = r.json()["id"]
         link = client.get(f"{base}/{media_id}", params={**auth, "fields": "permalink"}).json().get("permalink")
     return {"id": media_id, "url": link}
 
 
+# =============================================================================== commun
+
+PLATFORM_ENV = {
+    "youtube": ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET"],
+    "tiktok": ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"],
+    "instagram": ["INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"],
+}
+
+
 def env_ready(platform: str) -> bool:
-    needed = {
-        "youtube": ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"],
-        "tiktok": ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"],
-        "instagram": ["INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"],
-    }[platform]
-    return all(os.environ.get(k) for k in needed)
+    return all(os.environ.get(k) for k in PLATFORM_ENV[platform])
+
+
+def is_connected(account: AccountConfig, store: Store) -> bool:
+    tok = store.get_token(account.name)
+    if account.platform == "youtube":
+        return bool((tok and tok.get("refresh_token"))
+                    or (account.refresh_token_env and os.environ.get(account.refresh_token_env)))
+    return bool(tok)
+
+
+def authorize_url(platform: str, redirect_uri: str, state: str) -> str:
+    return {"youtube": youtube_authorize_url, "tiktok": tiktok_authorize_url,
+            "instagram": instagram_authorize_url}[platform](redirect_uri, state)
+
+
+def exchange_code(account: AccountConfig, code: str, redirect_uri: str) -> dict:
+    if account.platform == "youtube":
+        return youtube_exchange_code(code, redirect_uri)
+    if account.platform == "tiktok":
+        return tiktok_exchange_code(code, redirect_uri)
+    return instagram_exchange_code(code, redirect_uri, account.api_version)

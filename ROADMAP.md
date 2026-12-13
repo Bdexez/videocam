@@ -23,17 +23,17 @@ Légende : [x] fait · [ ] à faire
 - [x] rendu de plusieurs clips en parallèle
 
 ## 4. Publisher : multi-comptes et planification intelligente
-- [ ] plusieurs comptes par plateforme, routage des clips par compte
-- [ ] connexion YouTube par OAuth web sur le VPS (plus besoin de copier le refresh token)
-- [ ] file « à la demande » : à chaque créneau on publie le meilleur clip en attente (score × fraîcheur)
-- [ ] créneaux automatiques répartis dans une plage horaire, plafond par jour et par compte
-- [ ] erreurs de compte (quota, jeton) : pause du compte sans brûler les clips
-- [ ] quota YouTube dépassé traité comme temporaire (il était considéré comme définitif)
-- [ ] publication en parallèle par compte (un upload Instagram lent ne bloque plus tout)
-- [ ] réception idempotente des clips (pas de doublon si le PC renvoie)
-- [ ] expiration des clips trop vieux, endpoint `/api/status`
+- [x] plusieurs comptes par plateforme, routage des clips par compte
+- [x] connexion YouTube par OAuth web sur le VPS (plus besoin de copier le refresh token)
+- [x] file « à la demande » : à chaque créneau on publie le meilleur clip en attente (score × fraîcheur)
+- [x] créneaux automatiques répartis dans une plage horaire, plafond par jour et par compte
+- [x] erreurs de compte (quota, jeton) : pause du compte sans brûler les clips
+- [x] quota YouTube dépassé traité comme temporaire (il était considéré comme définitif)
+- [x] publication en parallèle par compte (un upload Instagram lent ne bloque plus tout)
+- [x] réception idempotente des clips (pas de doublon si le PC renvoie)
+- [x] expiration des clips trop vieux, endpoint `/api/status`
 
 ## 5. Exploitation
-- [ ] contre-pression : le worker ralentit quand la file du VPS dépasse N jours
+- [x] contre-pression : le worker ralentit quand la file du VPS dépasse N jours
 - [ ] `videocam status` depuis le PC, service systemd du worker, `.env.example`
 - [ ] README à jour

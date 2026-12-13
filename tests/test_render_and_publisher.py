@@ -115,16 +115,127 @@ def test_publisher_receives_and_schedules(tmp_path, monkeypatch):
     monkeypatch.setenv("VIDEOCAM_TOKEN", "secret")
     from videocam.publisher import server
 
+    auth = {"Authorization": "Bearer secret"}
     with TestClient(server.app) as client:
-        meta = {"title": "Mon clip", "hashtags": ["a"], "platforms": ["youtube", "tiktok", "instagram"]}
+        meta = {"title": "Mon clip", "hashtags": ["a"], "clip_key": "vid:12.00", "score": 80,
+                "platforms": ["youtube", "tiktok", "instagram"]}
         r = client.post("/api/clips", data={"meta": json.dumps(meta)},
                         files={"file": ("c.mp4", b"fake-mp4", "video/mp4")})
         assert r.status_code == 401
-        r = client.post("/api/clips", headers={"Authorization": "Bearer secret"},
+        r = client.post("/api/clips", headers=auth,
                         data={"meta": json.dumps(meta)}, files={"file": ("c.mp4", b"fake-mp4", "video/mp4")})
         assert r.status_code == 200, r.text
         body = r.json()
-        assert sorted(j["platform"] for j in body["jobs"]) == ["instagram", "youtube"]  # tiktok désactivé
+        assert sorted(j["account"] for j in body["jobs"]) == ["instagram", "youtube"]  # tiktok désactivé
         assert client.get(f"/media/{body['file']}").content == b"fake-mp4"
-        jobs = client.get("/api/jobs", headers={"Authorization": "Bearer secret"}).json()
-        assert {j["status"] for j in jobs} == {"queued"}
+        # renvoi du même clip (le PC n'a pas reçu la réponse) : pas de doublon
+        again = client.post("/api/clips", headers=auth, data={"meta": json.dumps(meta)},
+                            files={"file": ("c.mp4", b"fake-mp4", "video/mp4")}).json()
+        assert again["duplicate"] and again["file"] == body["file"]
+        jobs = client.get("/api/jobs", headers=auth).json()
+        assert len(jobs) == 2 and {j["status"] for j in jobs} == {"queued"}
+        st = client.get("/api/status", headers=auth).json()
+        yt = next(a for a in st["accounts"] if a["name"] == "youtube")
+        assert yt["queued"] == 1 and yt["connected"] is False and yt["next_slot"]
+        assert client.get("/dashboard?key=nope").status_code == 401
+        assert "Mon clip" in client.get("/dashboard?key=secret").text
+        assert client.get("/oauth/inconnu/start?key=secret").status_code == 404
+
+
+def _publisher(tmp_path, **extra):
+    from videocam.config import PublisherConfig
+    from videocam.publisher.server import Publisher
+
+    data = {"data_dir": str(tmp_path / "pub"), "timezone": "Europe/Paris", "accounts": [
+        {"name": "yt-a", "platform": "youtube", "slots": ["12:00", "18:00"], "max_per_day": 2},
+        {"name": "yt-b", "platform": "youtube", "slots": ["12:00"], "max_per_day": 1},
+        {"name": "tt", "platform": "tiktok", "slots": ["12:00"], "max_per_day": 1, "languages": ["fr"]},
+    ]} | extra
+    return Publisher(PublisherConfig.model_validate(data))
+
+
+def _noon(day=2, hh=12, mm=5):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime(2026, 12, day, hh, mm, tzinfo=ZoneInfo("Europe/Paris")).timestamp()
+
+
+def test_routing_one_account_per_platform_and_language(tmp_path):
+    pub = _publisher(tmp_path)
+    r1 = pub.enqueue("a.mp4", {"title": "A", "score": 80, "language": "fr"})
+    assert sorted(j["account"] for j in r1["jobs"]) == ["tt", "yt-a"]
+    r2 = pub.enqueue("b.mp4", {"title": "B", "score": 80, "language": "en"})
+    # yt-a a déjà 1 clip pour 2/jour (0,5 j), yt-b 0 : le moins chargé reçoit ; tt filtre l'anglais
+    assert [j["account"] for j in r2["jobs"]] == ["yt-b"]
+    r3 = pub.enqueue("c.mp4", {"title": "C", "accounts": ["yt-b"]})
+    assert [j["account"] for j in r3["jobs"]] == ["yt-b"]
+    all_pub = _publisher(tmp_path / "all", one_account_per_platform=False)
+    assert len(all_pub.enqueue("d.mp4", {"title": "D", "language": "fr"})["jobs"]) == 3
+
+
+def test_tick_publishes_best_clip_and_pauses_account_on_quota(tmp_path, monkeypatch):
+    from videocam.publisher.platforms import AccountError
+
+    pub = _publisher(tmp_path, accounts=[{"name": "yt-a", "platform": "youtube", "slots": ["12:00", "18:00"],
+                                          "max_per_day": 2}])
+    pub.enqueue("low.mp4", {"title": "Faible", "score": 60, "clip_key": "v:1"})
+    pub.enqueue("high.mp4", {"title": "Fort", "score": 95, "clip_key": "v:2"})
+    published = []
+    monkeypatch.setattr(pub, "publish", lambda acc, job: published.append(job["file"]) or {"id": "x", "url": "u"})
+    pub.clock = lambda: _noon()
+
+    assert pub.tick(_noon(hh=11)) == []                    # pas encore l'heure
+    assert len(pub.tick(_noon())) == 1
+    pub._inflight["yt-a"].result()
+    assert published == ["high.mp4"]                        # le meilleur score passe devant
+    assert pub.tick(_noon(mm=30)) == []                     # créneau de 12:00 déjà consommé
+
+    def quota(acc, job):
+        raise AccountError("quota YouTube épuisé", pause_s=3600)
+    monkeypatch.setattr(pub, "publish", quota)
+    pub.clock = lambda: _noon(hh=18)
+    assert len(pub.tick(_noon(hh=18))) == 1
+    pub._inflight["yt-a"].result()
+    jobs = {j["title"]: j for j in pub.store.list_jobs()}
+    assert jobs["Faible"]["status"] == "queued" and jobs["Faible"]["attempts"] == 0  # le clip n'est pas pénalisé
+    st = next(a for a in pub.status()["accounts"] if a["name"] == "yt-a")
+    assert st["paused_until"] and "quota" in st["last_error"]
+    assert pub.tick(_noon(hh=18, mm=10)) == []              # compte en pause
+
+
+def test_old_clips_expire(tmp_path, monkeypatch):
+    pub = _publisher(tmp_path, accounts=[{"name": "tt", "platform": "tiktok", "slots": ["12:00"],
+                                          "max_age_days": 1}])
+    pub.enqueue("old.mp4", {"title": "Vieux", "score": 99})
+    monkeypatch.setattr(pub, "publish", lambda acc, job: {"id": "x"})
+    assert pub.tick(_noon() + 3 * 86400 + 10**9) == []
+    assert pub.store.list_jobs()[0]["status"] == "expired"
+
+
+def test_store_migrates_v1_schema(tmp_path):
+    import sqlite3
+
+    from videocam.publisher.store import Store
+
+    db = tmp_path / "publisher.db"
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        CREATE TABLE clips (id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT NOT NULL, meta TEXT NOT NULL,
+                            created_at REAL NOT NULL, purged INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, clip_id INTEGER NOT NULL, platform TEXT NOT NULL,
+                           scheduled_at REAL NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                           next_try_at REAL, result TEXT, error TEXT, updated_at REAL NOT NULL);
+        CREATE INDEX idx_jobs_due ON jobs(status, scheduled_at);
+        CREATE TABLE tokens (platform TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL NOT NULL);
+        INSERT INTO clips(file, meta, created_at) VALUES ('a.mp4', '{"title": "A", "score": 77}', 1);
+        INSERT INTO jobs(clip_id, platform, scheduled_at, status, updated_at) VALUES (1, 'tiktok', 5, 'queued', 1);
+        INSERT INTO jobs(clip_id, platform, scheduled_at, status, updated_at) VALUES (1, 'youtube', 5, 'done', 2);
+        INSERT INTO tokens VALUES ('tiktok', '{"access_token": "t"}', 1);
+    """)
+    conn.commit()
+    conn.close()
+    store = Store(db)
+    jobs = {j["account"]: j for j in store.list_jobs()}
+    assert jobs["tiktok"]["status"] == "queued" and jobs["youtube"]["published_at"] == 2
+    assert jobs["tiktok"]["score"] == 77
+    assert store.get_token("tiktok") == {"access_token": "t"}

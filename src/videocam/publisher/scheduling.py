@@ -1,36 +1,87 @@
-"""Attribution des créneaux de publication et rédaction des légendes par plateforme."""
+"""Créneaux de publication, priorité des clips en attente et rédaction des légendes par compte.
+
+Modèle « à la demande » : on ne fixe pas l'horaire d'un clip à sa réception. À chaque créneau d'un
+compte, on publie le meilleur clip disponible (score de l'IA pondéré par la fraîcheur). Les meilleurs
+moments passent donc devant, et une file trop longue ne repousse pas tout à dans trois semaines.
+"""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from ..config import PlatformSchedule
+from ..config import AccountConfig, PlatformSchedule
 
 
-def next_slot(schedule: PlatformSchedule, taken: list[float], tz: str, now: datetime | None = None,
-              min_delay: timedelta = timedelta(minutes=5), horizon_days: int = 120) -> float:
-    """Premier créneau libre (timestamp UTC) respectant les horaires et le plafond quotidien."""
-    zone = ZoneInfo(tz)
-    now = (now or datetime.now(zone)).astimezone(zone)
-    earliest = now + min_delay
-    taken_set = {round(t) for t in taken}
-    per_day: dict[str, int] = {}
-    for t in taken:
-        day = datetime.fromtimestamp(t, zone).date().isoformat()
-        per_day[day] = per_day.get(day, 0) + 1
-    slots = sorted(schedule.slots)
-    for offset in range(horizon_days):
-        day = (now + timedelta(days=offset)).date()
-        if per_day.get(day.isoformat(), 0) >= schedule.max_per_day:
+def _hm(value: str) -> tuple[int, int]:
+    hh, mm = (int(x) for x in value.split(":"))
+    return hh, mm
+
+
+def day_slots(schedule: PlatformSchedule, day: date, zone: ZoneInfo) -> list[datetime]:
+    """Créneaux d'un jour : explicites, sinon `max_per_day` créneaux régulièrement répartis dans la plage."""
+    if schedule.slots:
+        times = sorted(_hm(s) for s in schedule.slots)
+        return [datetime(day.year, day.month, day.day, h, m, tzinfo=zone) for h, m in times]
+    n = max(0, schedule.max_per_day)
+    (h1, m1), (h2, m2) = _hm(schedule.window[0]), _hm(schedule.window[1])
+    start = datetime(day.year, day.month, day.day, h1, m1, tzinfo=zone)
+    end = datetime(day.year, day.month, day.day, h2, m2, tzinfo=zone)
+    if end <= start:
+        end += timedelta(days=1)
+    step = (end - start) / max(n, 1)
+    return [(start + step * (i + 0.5)).replace(second=0, microsecond=0) for i in range(n)]
+
+
+def due_slot(schedule: PlatformSchedule, now: datetime, used: list[tuple[float | None, float | None]],
+             last_published: float | None) -> float | None:
+    """Créneau à honorer maintenant (timestamp), ou None.
+
+    `used` : (slot_at, published_at) des publications récentes du compte. Un créneau est dû s'il est
+    passé depuis moins de `grace_minutes`, pas encore consommé, sous le plafond du jour et en respectant
+    l'écart minimal avec la publication précédente.
+    """
+    zone = now.tzinfo
+    assert isinstance(zone, ZoneInfo)
+    consumed = {round(s) for s, _ in used if s is not None}
+    today = now.date()
+    published_today = sum(
+        1 for s, p in used
+        if datetime.fromtimestamp(s if s is not None else p, zone).date() == today
+    )
+    if published_today >= schedule.max_per_day:
+        return None
+    if last_published and now.timestamp() - last_published < schedule.min_gap_minutes * 60:
+        return None
+    grace = timedelta(minutes=schedule.grace_minutes)
+    candidates = [s for d in (today - timedelta(days=1), today) for s in day_slots(schedule, d, zone)]
+    for slot in sorted(candidates, reverse=True):  # le plus récent d'abord
+        if slot > now or now - slot > grace:
             continue
-        for slot in slots:
-            hh, mm = (int(x) for x in slot.split(":"))
-            dt = datetime(day.year, day.month, day.day, hh, mm, tzinfo=zone)
-            if dt < earliest or round(dt.timestamp()) in taken_set:
-                continue
-            return dt.timestamp()
-    raise RuntimeError("aucun créneau libre dans l'horizon de planification")
+        if round(slot.timestamp()) in consumed:
+            return None  # le dernier créneau passé est déjà pris : on attend le suivant
+        if slot.date() != today and published_today:
+            return None
+        return slot.timestamp()
+    return None
+
+
+def next_slot_time(schedule: PlatformSchedule, now: datetime, horizon_days: int = 3) -> float | None:
+    """Prochain créneau à venir (pour l'affichage)."""
+    for offset in range(horizon_days + 1):
+        for slot in day_slots(schedule, now.date() + timedelta(days=offset), now.tzinfo):
+            if slot > now:
+                return slot.timestamp()
+    return None
+
+
+def priority(score: float, age_hours: float, half_life_hours: float) -> float:
+    if half_life_hours <= 0:
+        return score
+    return score * 0.5 ** (max(0.0, age_hours) / half_life_hours)
+
+
+# --------------------------------------------------------------------------- légendes
 
 
 def _hashtags(meta: dict, limit: int = 5) -> str:
@@ -43,16 +94,24 @@ def _credit(meta: dict, enabled: bool) -> str:
     return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}"
 
 
-def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool) -> tuple[str, str, list[str]]:
+def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = "") -> tuple[str, str, list[str]]:
     title = meta["title"].replace("<", "").replace(">", "").strip()
     if add_shorts_tag and len(title) <= 91:
         title += " #Shorts"
-    parts = [meta.get("description", ""), _hashtags(meta), _credit(meta, credit)]
-    description = "\n\n".join(p for p in parts if p)[:4900]
+    parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
+    description = "\n\n".join(p for p in parts if p).replace("<", "").replace(">", "")[:4900]
     tags = [h for h in meta.get("hashtags", [])][:10]
     return title[:100], description, tags
 
 
-def social_caption(meta: dict, credit: bool, max_len: int = 2200) -> str:
-    parts = [meta["title"], meta.get("description", ""), _hashtags(meta), _credit(meta, credit)]
+def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = "") -> str:
+    parts = [meta["title"], meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
     return "\n\n".join(p for p in parts if p)[:max_len]
+
+
+def account_texts(account: AccountConfig, meta: dict, default_credit: bool) -> dict:
+    credit = default_credit if account.credit_source is None else account.credit_source
+    if account.platform == "youtube":
+        title, description, tags = youtube_texts(meta, account.add_shorts_tag, credit, account.caption_suffix)
+        return {"title": title, "description": description, "tags": tags}
+    return {"caption": social_caption(meta, credit, suffix=account.caption_suffix)}

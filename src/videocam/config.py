@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class SourceOptions(BaseModel):
@@ -138,22 +138,55 @@ class WorkerConfig(BaseModel):
 
 # --------------------------------------------------------------------------- publisher (VPS)
 
+PLATFORM_NAMES = ("youtube", "tiktok", "instagram")
+
 
 class PlatformSchedule(BaseModel):
     enabled: bool = True
-    slots: list[str] = Field(default_factory=lambda: ["12:30", "18:00", "21:00"])  # heure locale
+    # Créneaux explicites (heure locale). Vide = `max_per_day` créneaux répartis dans `window`.
+    slots: list[str] = Field(default_factory=list)
+    window: tuple[str, str] = ("09:00", "23:00")
     max_per_day: int = 3
+    min_gap_minutes: int = 45             # écart minimal entre deux publications du compte
+    grace_minutes: int = 180              # un créneau manqué (VPS éteint...) reste rattrapable ce temps-là
 
 
-class YouTubePublish(PlatformSchedule):
+class AccountConfig(PlatformSchedule):
+    """Un compte connecté. Plusieurs comptes par plateforme sont possibles."""
+
+    name: str                             # identifiant libre : "yt-main", "tiktok-fr"...
+    platform: Literal["youtube", "tiktok", "instagram"]
+    timezone: str | None = None           # None = celui du publisher
+    languages: list[str] | None = None    # ne publie que les clips dans ces langues (None = toutes)
+    max_age_days: float = 14              # un clip plus vieux n'est plus publié sur ce compte
+    credit_source: bool | None = None     # None = réglage global
+    caption_suffix: str = ""              # ajouté aux légendes (hashtags fixes, appel à l'action...)
+    # YouTube
     privacy: Literal["public", "unlisted", "private"] = "public"
     category_id: str = "24"               # Entertainment
+    add_shorts_tag: bool = True
+    refresh_token_env: str | None = None  # ancien mode : refresh token lu dans l'environnement
+    # TikTok — tant que l'app n'a pas passé l'audit, seul SELF_ONLY est accepté.
+    privacy_level: Literal["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR",
+                           "PUBLIC_TO_EVERYONE"] = "SELF_ONLY"
+    disable_comment: bool = False
+    disable_duet: bool = False
+    disable_stitch: bool = False
+    # Instagram
+    api_version: str = "v25.0"
+    share_to_feed: bool = True
+
+
+# Anciennes sections par plateforme (un seul compte chacune), toujours acceptées.
+class YouTubePublish(PlatformSchedule):
+    privacy: Literal["public", "unlisted", "private"] = "public"
+    category_id: str = "24"
     add_shorts_tag: bool = True
 
 
 class TikTokPublish(PlatformSchedule):
-    # Tant que l'app TikTok n'a pas passé l'audit, seul SELF_ONLY est accepté.
-    privacy_level: Literal["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "PUBLIC_TO_EVERYONE"] = "SELF_ONLY"
+    privacy_level: Literal["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR",
+                           "PUBLIC_TO_EVERYONE"] = "SELF_ONLY"
     disable_comment: bool = False
     disable_duet: bool = False
     disable_stitch: bool = False
@@ -168,12 +201,34 @@ class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
     public_base_url: str = "https://clips.example.com"  # URL HTTPS publique du VPS (Instagram télécharge depuis là)
     timezone: str = "Europe/Paris"
-    poll_seconds: int = 60
+    poll_seconds: int = 30
     max_attempts: int = 5
     credit_source: bool = True            # ajoute "Source : <chaîne> <url>" dans la description
-    youtube: YouTubePublish = Field(default_factory=YouTubePublish)
-    tiktok: TikTokPublish = Field(default_factory=TikTokPublish)
-    instagram: InstagramPublish = Field(default_factory=InstagramPublish)
+    freshness_half_life_hours: float = 48  # priorité = score x 0,5^(âge / demi-vie)
+    # Un même clip n'est publié que sur UN compte par plateforme (le moins chargé) : évite le
+    # contenu dupliqué entre tes comptes, que les plateformes pénalisent.
+    one_account_per_platform: bool = True
+    accounts: list[AccountConfig] = Field(default_factory=list)
+    youtube: YouTubePublish | None = None
+    tiktok: TikTokPublish | None = None
+    instagram: InstagramPublish | None = None
+
+    @model_validator(mode="after")
+    def _legacy_accounts(self) -> "PublisherConfig":
+        if not self.accounts:
+            for platform in PLATFORM_NAMES:
+                legacy = getattr(self, platform)  # section absente = valeurs par défaut, comme avant
+                data = (legacy or PlatformSchedule()).model_dump()
+                if platform == "youtube":
+                    data["refresh_token_env"] = "YOUTUBE_REFRESH_TOKEN"
+                self.accounts.append(AccountConfig(name=platform, platform=platform, **data))
+        names = [a.name for a in self.accounts]
+        if len(names) != len(set(names)):
+            raise ValueError("deux comptes portent le même nom")
+        return self
+
+    def account(self, name: str) -> AccountConfig | None:
+        return next((a for a in self.accounts if a.name == name), None)
 
 
 def _load_yaml(path: str | Path | None) -> dict:
