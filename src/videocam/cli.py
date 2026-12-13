@@ -60,6 +60,86 @@ def process(url: str = typer.Argument(..., help="URL YouTube ou fichier vidéo l
 
 
 @app.command()
+def preview(
+    url: str = typer.Argument(..., help="URL YouTube ou fichier vidéo local"),
+    config: Path = ConfigOpt,
+    out_dir: Path | None = typer.Option(None, "--out-dir", "-o", help="dossier de sortie des aperçus"),
+    lang: str | None = typer.Option(None, help="langue forcée (fr, en...)"),
+    max_clips: int = typer.Option(2, "--max-clips", "-n", min=1, help="nombre maximal de clips à prévisualiser"),
+    layout: str | None = typer.Option(None, help="surcharge render.layout (auto, crop, split, blur)"),
+    preset: str | None = typer.Option(None, help="surcharge le preset sous-titres (default, hormozi, clean, box, neon)"),
+    verbose: bool = False,
+) -> None:
+    """Teste rapidement transcription, sélection IA et rendu en local sans envoyer au VPS."""
+    from . import ingest
+    from .config import WorkerConfig, load_worker_config
+    from .highlights import LLMUsage, select_highlights
+    from .pipeline import slugify
+    from .render import render_clip
+    from .transcribe import transcribe
+
+    _setup_logging(verbose)
+    cfg = load_worker_config(config) if config.exists() else WorkerConfig()
+    if layout:
+        cfg.render = cfg.render.model_copy(update={"layout": layout})
+    if preset:
+        from .config import SubtitleStyle
+
+        cfg.render = cfg.render.model_copy(
+            update={"subtitles": SubtitleStyle(preset=preset, font=cfg.render.subtitles.font)}
+        )
+    dest_dir = out_dir or (cfg.workdir / "preview")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    media_dir = cfg.workdir / "media"
+    downloaded: list[Path] = []
+
+    path = Path(url).expanduser()
+    meta = ingest.local_meta(path) if path.is_file() else ingest.fetch_meta(url, cfg.ingest)
+    try:
+        if meta.is_local:
+            audio = Path(meta.local_path)
+        else:
+            audio = ingest.download_audio(meta, media_dir, cfg.ingest)
+            downloaded.append(audio)
+        transcript = transcribe(audio, cfg.transcribe, language=lang,
+                                cache=cfg.workdir / "transcripts" / f"{meta.id}.json")
+        usage = LLMUsage(model=cfg.highlights.model)
+        clips = select_highlights(meta, transcript, cfg.highlights, max_clips=max_clips, usage_out=usage)
+        if not clips:
+            typer.echo("Aucun moment retenu.")
+            return
+        if meta.is_local:
+            parts = [ingest.MediaPart(Path(meta.local_path))]
+        else:
+            ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, cfg.ingest)
+            if ranges:
+                try:
+                    parts = ingest.download_sections(meta, ranges, media_dir, cfg.ingest)
+                except Exception:
+                    parts = [ingest.MediaPart(ingest.download_video(meta, media_dir, cfg.ingest))]
+            else:
+                parts = [ingest.MediaPart(ingest.download_video(meta, media_dir, cfg.ingest))]
+            downloaded += [p.path for p in parts]
+
+        words = transcript.words
+        for i, clip in enumerate(clips, 1):
+            part = next((p for p in parts if p.covers(clip.start, clip.end)), parts[0])
+            out = dest_dir / f"{meta.id}_preview_{i:02d}_{slugify(clip.title)}.mp4"
+            plan = render_clip(part.path, clip, words, out, cfg.render,
+                               work_dir=cfg.workdir / "work", models_dir=cfg.workdir / "models",
+                               offset=part.offset)
+            typer.echo(f"✔ {out}  [{plan.layout}, {clip.duration:.1f}s, score {clip.score}] — {clip.title}")
+        if usage.calls:
+            typer.echo(f"• IA ({usage.model}) : {usage.input_tokens} in / {usage.output_tokens} out "
+                       f"(coût estimé ${usage.estimated_cost_usd:.4f})")
+        typer.echo("Aucun envoi effectué au VPS (mode preview).")
+    finally:
+        if not cfg.ingest.keep_media:
+            for p in downloaded:
+                p.unlink(missing_ok=True)
+
+
+@app.command()
 def ship(config: Path = ConfigOpt, verbose: bool = False) -> None:
     """Renvoie au VPS les clips pas encore transmis."""
     from .config import load_worker_config

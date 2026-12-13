@@ -40,6 +40,7 @@ from pydantic import BaseModel
 
 from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
 from . import platforms
+from .notify import Notifier
 from .platforms import AccountError, PermanentError
 from .scheduling import account_texts, due_slot, next_slot_time, priority
 from .store import Store
@@ -108,6 +109,8 @@ class Publisher:
                            for a in cfg.accounts}
         self._inflight: dict[str, Future] = {}
         self.clock = time.time  # remplaçable dans les tests
+        self.notifier = Notifier(cfg.notifications, clock=lambda: self.clock())
+        self._last_summary_day: str | None = None
 
     def zone(self, account: AccountConfig) -> ZoneInfo:
         return ZoneInfo(account.timezone or self.cfg.timezone)
@@ -207,18 +210,51 @@ class Publisher:
             self.store.release(job["id"], error=str(exc), attempts=job["attempts"], next_try_at=None)
             self.store.pause_account(account.name, until, str(exc))
             log.error("compte %s en pause jusqu'à %s : %s", account.name, time.ctime(until), exc)
+            if self.cfg.notifications.notify_on_pause:
+                self.notifier.send(
+                    "account_paused",
+                    f"Compte {account.name} mis en pause",
+                    f"{account.platform} — {exc}",
+                    key=f"pause:{account.name}",
+                    details={"account": account.name, "platform": account.platform, "paused_until": until},
+                )
         except PermanentError as exc:
             self.store.fail(job["id"], error=str(exc), attempts=attempts)
             log.error("job %d abandonné sur %s : %s", job["id"], account.name, exc)
+            if self.cfg.notifications.notify_on_failure:
+                self.notifier.send(
+                    "job_failed",
+                    f"Publication abandonnée sur {account.name}",
+                    f"Job #{job['id']} : {exc}",
+                    key=f"fail:{account.name}:{job['id']}",
+                    details={"account": account.name, "job_id": job["id"]},
+                )
         except Exception as exc:
             if attempts >= self.cfg.max_attempts:
                 self.store.fail(job["id"], error=str(exc), attempts=attempts)
                 log.error("job %d abandonné après %d essais : %s", job["id"], attempts, exc)
+                if self.cfg.notifications.notify_on_failure:
+                    self.notifier.send(
+                        "job_failed",
+                        f"Échecs répétés sur {account.name} ({attempts} essais)",
+                        f"Job #{job['id']} : {exc}",
+                        key=f"fail:{account.name}:{job['id']}",
+                        details={"account": account.name, "job_id": job["id"], "attempts": attempts},
+                    )
             else:
                 retry = self.clock() + 300 * 2 ** (attempts - 1)
                 self.store.release(job["id"], error=str(exc), attempts=attempts, next_try_at=retry)
                 log.warning("job %d en échec sur %s (%s), nouvel essai à %s", job["id"], account.name, exc,
                             time.ctime(retry))
+                if (self.cfg.notifications.notify_on_failure
+                        and attempts >= self.cfg.notifications.failure_threshold):
+                    self.notifier.send(
+                        "repeated_failures",
+                        f"{attempts} échecs consécutifs sur {account.name}",
+                        f"Job #{job['id']} : {exc}",
+                        key=f"retry_fail:{account.name}:{job['id']}",
+                        details={"account": account.name, "job_id": job["id"], "attempts": attempts},
+                    )
         else:
             self.store.finish(job["id"], result, attempts, published_at=self.clock())
             self.store.pause_account(account.name, 0, None)
@@ -251,11 +287,53 @@ class Publisher:
             if slot is None:
                 continue
             job = self.pick(account, now)
-            if job is None or not self.store.claim(job["id"], slot):
+            if job is None:
+                if (self.cfg.notifications.notify_on_empty_queue
+                        and platforms.is_connected(account, self.store)):
+                    self.notifier.send(
+                        "empty_queue",
+                        f"File vide sur {account.name}",
+                        f"Aucun clip prêt à publier pour le créneau de {account.name} ({account.platform}).",
+                        key=f"empty:{account.name}",
+                        details={"account": account.name, "platform": account.platform},
+                    )
+                continue
+            if not self.store.claim(job["id"], slot):
                 continue
             started.append(job["id"])
             self._inflight[account.name] = self._executors[account.name].submit(self.run_job, account, job)
         return started
+
+    def maybe_send_daily_summary(self, now: float | None = None) -> bool:
+        """Envoie un résumé quotidien si `notifications.daily_summary_hour` est configuré."""
+        hour = self.cfg.notifications.daily_summary_hour
+        if hour is None or not self.notifier.enabled:
+            return False
+        now = now or self.clock()
+        local_now = datetime.fromtimestamp(now, ZoneInfo(self.cfg.timezone))
+        day_key = local_now.strftime("%Y-%m-%d")
+        if local_now.hour < hour or self._last_summary_day == day_key:
+            return False
+        self._last_summary_day = day_key
+        st = self.status()
+        lines = [f"Stock minimal : {st['backlog_days']} j"]
+        for a in st["accounts"]:
+            if not a["enabled"]:
+                continue
+            state = "pause" if a["paused_until"] else ("ok" if a["connected"] else "non connecté")
+            lines.append(
+                f"• {a['name']} ({a['platform']}, {state}) : file={a['queued']}, "
+                f"à valider={a.get('pending_review', 0)}, publiés={a['counts'].get('done', 0)}, "
+                f"échecs={a['counts'].get('failed', 0)}"
+            )
+        return self.notifier.send(
+            "daily_summary",
+            f"Résumé quotidien videocam ({day_key})",
+            "\n".join(lines),
+            key=f"daily:{day_key}",
+            details={"date": day_key, "backlog_days": st["backlog_days"]},
+            bypass_cooldown=True,
+        )
 
     def purge_media(self) -> None:
         for clip in self.store.purgeable_clips(time.time() - 86400):
@@ -267,6 +345,7 @@ class Publisher:
         while not self._stop.is_set():
             try:
                 self.tick()
+                self.maybe_send_daily_summary()
                 if time.time() - last_purge > 3600:
                     self.purge_media()
                     last_purge = time.time()

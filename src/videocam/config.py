@@ -322,6 +322,21 @@ class InstagramPublish(PlatformSchedule):
     share_to_feed: bool = True
 
 
+class NotificationConfig(BaseModel):
+    """Notifications légères par webhook (Discord, Telegram, ou webhook JSON générique)."""
+
+    webhook_url: str | None = None
+    discord_webhook_url: str | None = None
+    telegram_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
+    telegram_chat_id: str | None = None
+    notify_on_pause: bool = True
+    notify_on_failure: bool = True
+    notify_on_empty_queue: bool = True
+    failure_threshold: int = Field(default=3, ge=1)
+    cooldown_minutes: int = Field(default=60, ge=1)
+    daily_summary_hour: int | None = Field(default=None, ge=0, le=23)
+
+
 class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
     public_base_url: str = "https://clips.example.com"  # URL HTTPS publique du VPS (Instagram télécharge depuis là)
@@ -338,6 +353,7 @@ class PublisherConfig(BaseModel):
     media_url_ttl_seconds: int = Field(default=3600, ge=60)
     session_ttl_seconds: int = Field(default=7 * 86400, ge=60)
     tokens_key_env: str = "VIDEOCAM_TOKENS_KEY"  # clé optionnelle de chiffrement des jetons OAuth au repos
+    notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     accounts: list[AccountConfig] = Field(default_factory=list)
     youtube: YouTubePublish | None = None
     tiktok: TikTokPublish | None = None

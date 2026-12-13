@@ -141,3 +141,115 @@ def test_cli_loads_dotenv_without_overriding(tmp_path, monkeypatch):
     assert res.exit_code == 0, res.output
     assert os.environ["FOO_TEST_A"] == "from-file" and os.environ["FOO_TEST_B"] == "from-env"
     monkeypatch.delenv("FOO_TEST_A")
+
+
+def test_notifier_discord_telegram_webhook_and_cooldown(monkeypatch):
+    from videocam.config import NotificationConfig
+    from videocam.publisher import notify
+
+    sent: list[tuple[str, dict]] = []
+
+    def fake_post(url, json=None, timeout=10):
+        sent.append((url, json))
+        return _resp(200, {"ok": True})
+
+    monkeypatch.setattr(notify.httpx, "post", fake_post)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tg-tok")
+
+    now = [1000.0]
+    n = notify.Notifier(NotificationConfig(
+        webhook_url="https://hook.test/ev",
+        discord_webhook_url="https://discord.test/wh",
+        telegram_chat_id="12345",
+        cooldown_minutes=60,
+    ), clock=lambda: now[0])
+    assert n.enabled
+    assert n.send("account_paused", "Pause", "Quota atteint", key="pause:yt")
+    assert len(sent) == 3
+    urls = {u for u, _ in sent}
+    assert "https://hook.test/ev" in urls
+    assert "https://discord.test/wh" in urls
+    assert "https://api.telegram.org/bottg-tok/sendMessage" in urls
+
+    # Anti-spam : dans la fenêtre cooldown, pas de nouvel envoi
+    assert n.send("account_paused", "Pause", "Quota atteint", key="pause:yt") is False
+    assert len(sent) == 3
+    # Après cooldown -> nouvel envoi autorisé
+    now[0] += 3601.0
+    assert n.send("account_paused", "Pause", "Quota atteint", key="pause:yt") is True
+    assert len(sent) == 6
+
+
+def test_publisher_triggers_notifications_and_daily_summary(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from videocam.config import PublisherConfig
+    from videocam.publisher.server import Publisher
+
+    events: list[tuple[str, str]] = []
+    pub = Publisher(PublisherConfig.model_validate({
+        "data_dir": str(tmp_path / "pub"),
+        "timezone": "Europe/Paris",
+        "notifications": {"webhook_url": "https://hook.test", "daily_summary_hour": 20},
+        "accounts": [{"name": "yt-a", "platform": "youtube", "slots": ["12:00"], "max_per_day": 2}],
+    }))
+    pub.store.save_token("yt-a", {"refresh_token": "r"})
+    monkeypatch.setattr(pub.notifier, "send",
+                        lambda ev, title, msg, **kw: events.append((ev, title)) or True)
+    # 1. File vide au créneau de 12h
+    noon = datetime(2026, 12, 2, 12, 5, tzinfo=ZoneInfo("Europe/Paris")).timestamp()
+    pub.clock = lambda: noon
+    pub.tick(noon)
+    assert any(ev == "empty_queue" for ev, _ in events)
+
+    # 2. Compte mis en pause sur AccountError
+    pub.enqueue("a.mp4", {"title": "Clip", "score": 90})
+    monkeypatch.setattr(pub, "publish", lambda acc, job: (_ for _ in ()).throw(AccountError("quota", pause_s=3600)))
+    pub.tick(noon)
+    pub._inflight["yt-a"].result()
+    assert any(ev == "account_paused" for ev, _ in events)
+
+    # 3. Résumé quotidien à 21h (une seule fois par jour)
+    eve = datetime(2026, 12, 2, 21, 0, tzinfo=ZoneInfo("Europe/Paris")).timestamp()
+    assert pub.maybe_send_daily_summary(eve) is True
+    assert pub.maybe_send_daily_summary(eve + 60) is False
+    assert any(ev == "daily_summary" for ev, _ in events)
+
+
+def test_cli_preview_renders_locally_without_shipping(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg absent")
+    from typer.testing import CliRunner
+
+    from videocam import highlights, render, transcribe
+    from videocam.cli import app
+    from videocam.models import Clip, Segment, Transcript, Word
+
+    src = tmp_path / "local.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=5",
+                    "-f", "lavfi", "-i", "sine=frequency=440:d=5",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)], check=True)
+    words = [Word(0.5 + i * 0.4, 0.8 + i * 0.4, w) for i, w in enumerate("test preview local rapide".split())]
+    monkeypatch.setattr(transcribe, "transcribe", lambda *a, **k: Transcript("fr", 5.0, [Segment(0.5, 2.5, "x", words)]))
+    monkeypatch.setattr(highlights, "select_highlights",
+                        lambda *a, **k: [Clip(0.5, 3.5, "Preview Clip", "Hook", "", [], 90, "")])
+    monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
+
+    out_dir = tmp_path / "previews"
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(f"workdir: {tmp_path / 'data'}\nrender:\n  encoder: x264\n  layout: blur\n", encoding="utf-8")
+
+    res = CliRunner().invoke(app, [
+        "preview", str(src), "--config", str(cfg_file), "--out-dir", str(out_dir), "--preset", "hormozi",
+    ])
+    assert res.exit_code == 0, res.output
+    assert "Aucun envoi effectué au VPS" in res.output
+    mp4s = list(out_dir.glob("*.mp4"))
+    assert len(mp4s) == 1
+    assert not (tmp_path / "data" / "state.db").exists()
+
