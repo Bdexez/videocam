@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import sqlite3
 import threading
 import time
 from pathlib import Path
+
+ENC_PREFIX = "enc:v1:"
+
+
+def _make_fernet(secret: str):
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError as exc:
+        raise RuntimeError("Le paquet 'cryptography' est requis pour chiffrer les jetons OAuth") from exc
+    key = base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
+    return Fernet(key)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS clips (
@@ -80,9 +93,10 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, encryption_key: str | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._fernet = _make_fernet(encryption_key) if encryption_key else None
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -97,7 +111,19 @@ class Store:
                           result, error, CASE status WHEN 'done' THEN updated_at END, ?, updated_at FROM jobs_v1""",
                 (now,))
             self.conn.execute("DROP TABLE jobs_v1")
+        if self._fernet is not None:
+            self._encrypt_plaintext_tokens()
         self.conn.commit()
+
+    def _encrypt_plaintext_tokens(self) -> None:
+        """Migration transparente : chiffre les jetons encore en clair si une clé est configurée."""
+        assert self._fernet is not None
+        rows = self.conn.execute("SELECT account, data FROM tokens").fetchall()
+        for row in rows:
+            raw: str = row["data"]
+            if not raw.startswith(ENC_PREFIX):
+                enc = ENC_PREFIX + self._fernet.encrypt(raw.encode("utf-8")).decode("ascii")
+                self.conn.execute("UPDATE tokens SET data=? WHERE account=?", (enc, row["account"]))
 
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -252,14 +278,28 @@ class Store:
         return dict(rows[0]) if rows else {"paused_until": None, "last_error": None}
 
     # jetons ------------------------------------------------------------------
+    def _encode_token(self, data: dict) -> str:
+        raw = json.dumps(data)
+        if self._fernet is None:
+            return raw
+        return ENC_PREFIX + self._fernet.encrypt(raw.encode("utf-8")).decode("ascii")
+
+    def _decode_token(self, stored: str) -> dict:
+        if stored.startswith(ENC_PREFIX):
+            if self._fernet is None:
+                raise RuntimeError("Jeton OAuth chiffré dans la base : définir la clé de chiffrement (VIDEOCAM_TOKENS_KEY)")
+            raw = self._fernet.decrypt(stored.removeprefix(ENC_PREFIX).encode("ascii")).decode("utf-8")
+            return json.loads(raw)
+        return json.loads(stored)
+
     def get_token(self, account: str) -> dict | None:
         rows = self._all("SELECT data FROM tokens WHERE account=?", (account,))
-        return json.loads(rows[0]["data"]) if rows else None
+        return self._decode_token(rows[0]["data"]) if rows else None
 
     def save_token(self, account: str, data: dict) -> None:
         self._exec("""INSERT INTO tokens(account, data, updated_at) VALUES (?,?,?)
                       ON CONFLICT(account) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
-                   (account, json.dumps(data), time.time()))
+                   (account, self._encode_token(data), time.time()))
 
     def save_state(self, state: str, account: str) -> None:
         self._exec("INSERT INTO oauth_states(state, account, created_at) VALUES (?,?,?)",

@@ -59,8 +59,7 @@ if curl -fsS "http://127.0.0.1:8080/health" >/dev/null; then
 else
   echo "✘ le publisher ne répond pas : journalctl -u videocam-publisher -n 50"; exit 1
 fi
-TOKEN="$(grep '^VIDEOCAM_TOKEN=' "$DEST/.env" | cut -d= -f2-)"
 echo
-echo "Tableau de bord : https://$DOMAIN/dashboard?key=$TOKEN"
+echo "Tableau de bord : https://$DOMAIN/dashboard (connecte-toi avec VIDEOCAM_TOKEN dans $DEST/.env)"
 echo "Il affiche un lien « connecter » pour chaque compte de $DEST/publisher.yaml."
 echo "Identifiants des apps (YouTube/TikTok/Instagram) : $DEST/.env, puis systemctl restart videocam-publisher"

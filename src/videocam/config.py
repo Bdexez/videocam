@@ -208,6 +208,10 @@ class PublisherConfig(BaseModel):
     # Un même clip n'est publié que sur UN compte par plateforme (le moins chargé) : évite le
     # contenu dupliqué entre tes comptes, que les plateformes pénalisent.
     one_account_per_platform: bool = True
+    max_upload_mb: int = 512              # taille maximale acceptée sur POST /api/clips
+    media_url_ttl_seconds: int = 3600     # durée de validité des URLs signées /media/<fichier>
+    session_ttl_seconds: int = 7 * 86400  # durée de validité du cookie de session dashboard/OAuth
+    tokens_key_env: str = "VIDEOCAM_TOKENS_KEY"  # clé optionnelle de chiffrement des jetons OAuth au repos
     accounts: list[AccountConfig] = Field(default_factory=list)
     youtube: YouTubePublish | None = None
     tiktok: TikTokPublish | None = None

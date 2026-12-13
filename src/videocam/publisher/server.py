@@ -6,9 +6,10 @@
 - POST /api/jobs/{id}/retry|cancel   gestion manuelle d'un job
 - POST /api/accounts/{nom}/resume    lève la pause d'un compte
 - GET  /api/check                    vérifie chaque compte auprès de sa plateforme, sans rien publier
-- GET  /dashboard?key=<jeton>        tableau de bord HTML
-- GET  /media/<fichier>              fichiers servis publiquement (Instagram les télécharge depuis là)
-- GET  /oauth/<compte>/start?key=<jeton> puis /oauth/<plateforme>/callback : connexion d'un compte
+- GET  /login · POST /login|logout   authentification par cookie de session (HttpOnly, Secure, SameSite=Lax)
+- GET  /dashboard                    tableau de bord HTML (protégé par cookie de session ou Bearer)
+- GET  /media/<fichier>?exp=&sig=    fichiers servis via URL signée temporaire (Instagram) ou session
+- GET  /oauth/<compte>/start puis /oauth/<plateforme>/callback : connexion d'un compte
 
 Un thread planificateur regarde chaque compte toutes les `poll_seconds` : quand un créneau est dû, il
 publie le meilleur clip en attente dans le thread propre au compte (les comptes ne se bloquent pas).
@@ -18,6 +19,7 @@ Lancement : VIDEOCAM_PUBLISHER_CONFIG=publisher.yaml uvicorn videocam.publisher.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
@@ -29,11 +31,11 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
 from . import platforms
@@ -43,13 +45,61 @@ from .store import Store
 
 log = logging.getLogger("videocam.publisher")
 
+SESSION_COOKIE = "videocam_session"
+
+
+def _hmac_hex(message: str) -> str:
+    secret = require_env("VIDEOCAM_TOKEN").encode("utf-8")
+    return hmac.new(secret, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sign_session(exp: int) -> str:
+    return f"{exp}.{_hmac_hex(f'session:{exp}')}"
+
+
+def _valid_session(cookie: str | None, now: float | None = None) -> bool:
+    if not cookie or "." not in cookie:
+        return False
+    exp_s, sig = cookie.split(".", 1)
+    try:
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    if exp <= int(now if now is not None else time.time()):
+        return False
+    return hmac.compare_digest(sig, _hmac_hex(f"session:{exp}"))
+
+
+def _media_signature(file_name: str, exp: int) -> str:
+    return _hmac_hex(f"media:{file_name}:{exp}")
+
+
+def _valid_media_sig(file_name: str, exp: int | None, sig: str | None, now: float | None = None) -> bool:
+    if exp is None or not sig:
+        return False
+    if exp < int(now if now is not None else time.time()):
+        return False
+    return hmac.compare_digest(sig, _media_signature(file_name, exp))
+
+
+def is_valid_mp4_header(header: bytes) -> bool:
+    """Vérification basique d'un fichier MP4/MOV (boîte ISO BMFF 'ftyp' à l'offset 4)."""
+    return len(header) >= 12 and header[4:8] == b"ftyp"
+
+
+def _safe_next(target: str) -> str:
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return "/dashboard"
+
 
 class Publisher:
     def __init__(self, cfg: PublisherConfig):
         self.cfg = cfg
         self.media_dir = cfg.data_dir / "media"
         self.media_dir.mkdir(parents=True, exist_ok=True)
-        self.store = Store(cfg.data_dir / "publisher.db")
+        enc_key = os.environ.get(cfg.tokens_key_env) or None
+        self.store = Store(cfg.data_dir / "publisher.db", encryption_key=enc_key)
         self.store.reset_running()
         self._stop = threading.Event()
         self._enqueue_lock = threading.Lock()
@@ -99,6 +149,12 @@ class Publisher:
         return {"file": file_name, "duplicate": False, "jobs": jobs}
 
     # ------------------------------------------------------------------ publication
+    def sign_media_url(self, file_name: str, ttl_seconds: int | None = None) -> str:
+        ttl = self.cfg.media_url_ttl_seconds if ttl_seconds is None else ttl_seconds
+        exp = int(self.clock()) + max(1, ttl)
+        sig = _media_signature(file_name, exp)
+        return f"{self.cfg.public_base_url.rstrip('/')}/media/{file_name}?exp={exp}&sig={sig}"
+
     def publish(self, account: AccountConfig, job) -> dict:
         meta = json.loads(job["meta"])
         texts = account_texts(account, meta, self.cfg.credit_source)
@@ -108,7 +164,7 @@ class Publisher:
         if account.platform == "tiktok":
             return platforms.publish_tiktok(path, texts, account, self.store, float(meta.get("duration") or 0))
         if account.platform == "instagram":
-            url = f"{self.cfg.public_base_url.rstrip('/')}/media/{job['file']}"
+            url = self.sign_media_url(job["file"])
             return platforms.publish_instagram(url, texts, account, self.store)
         raise PermanentError(f"plateforme inconnue : {account.platform}")
 
@@ -208,7 +264,7 @@ class Publisher:
             res = {"ok": False, "detail": f"identifiants de l'app {account.platform} absents du .env du VPS"}
         elif not platforms.is_connected(account, self.store):
             res = {"ok": False, "detail": "compte non connecté",
-                   "connect": f"{self.cfg.public_base_url.rstrip('/')}/oauth/{account.name}/start?key=<VIDEOCAM_TOKEN>"}
+                   "connect": f"{self.cfg.public_base_url.rstrip('/')}/oauth/{account.name}/start"}
         else:
             res = platforms.check_account(account, self.store)
             if res["ok"]:
@@ -254,8 +310,15 @@ def _valid(token: str) -> bool:
     return bool(token) and hmac.compare_digest(token, require_env("VIDEOCAM_TOKEN"))
 
 
-def check_token(authorization: str = Header(default="")) -> None:
-    if not _valid(authorization.removeprefix("Bearer ").strip()):
+def _is_authenticated(request: Request, authorization: str = "") -> bool:
+    auth = authorization or request.headers.get("authorization", "")
+    if _valid(auth.removeprefix("Bearer ").strip()):
+        return True
+    return _valid_session(request.cookies.get(SESSION_COOKIE))
+
+
+def check_token(request: Request, authorization: str = Header(default="")) -> None:
+    if not _is_authenticated(request, authorization):
         raise HTTPException(status_code=401, detail="jeton invalide")
 
 
@@ -265,7 +328,6 @@ async def lifespan(_: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_publisher_config(os.environ.get("VIDEOCAM_PUBLISHER_CONFIG", "publisher.yaml"))
     publisher = Publisher(cfg)
-    app.mount("/media", StaticFiles(directory=publisher.media_dir), name="media")
     worker = threading.Thread(target=publisher.loop, name="publisher", daemon=True)
     worker.start()
     yield
@@ -280,6 +342,20 @@ def health() -> dict:
     return {"ok": True}
 
 
+@app.get("/media/{filename}")
+def serve_media(filename: str, request: Request, exp: int | None = None, sig: str | None = None,
+                pub: Publisher = Depends(get_publisher)):
+    if "/" in filename or "\\" in filename or ".." in filename or not filename:
+        raise HTTPException(400, "nom de fichier invalide")
+    if not (_valid_media_sig(filename, exp, sig, now=pub.clock()) or _is_authenticated(request)):
+        raise HTTPException(403, "lien média invalide ou expiré")
+    root = pub.media_dir.resolve()
+    target = (root / filename).resolve()
+    if target.parent != root or not target.is_file():
+        raise HTTPException(404, "fichier introuvable")
+    return FileResponse(target, media_type="video/mp4")
+
+
 @app.post("/api/clips", dependencies=[Depends(check_token)])
 async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
                        pub: Publisher = Depends(get_publisher)) -> dict:
@@ -289,12 +365,28 @@ async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
         raise HTTPException(400, f"meta n'est pas du JSON : {exc}") from exc
     if not data.get("title"):
         raise HTTPException(400, "meta.title manquant")
-    name = f"{secrets.token_urlsafe(16)}.mp4"  # nom non devinable : le dossier est public
+    name = f"{secrets.token_urlsafe(16)}.mp4"
     dest = pub.media_dir / name
-    with dest.open("wb") as f:
-        while chunk := await file.read(1 << 20):
-            f.write(chunk)
-    return pub.enqueue(name, data)
+    max_bytes = pub.cfg.max_upload_mb * 1024 * 1024
+    total = 0
+    header = bytearray()
+    try:
+        with dest.open("wb") as f:
+            while chunk := await file.read(1 << 20):
+                if len(header) < 12:
+                    header.extend(chunk[: 12 - len(header)])
+                    if len(header) >= 12 and not is_valid_mp4_header(bytes(header)):
+                        raise HTTPException(400, "fichier MP4 invalide (en-tête ftyp absent)")
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(413, f"fichier trop volumineux (max {pub.cfg.max_upload_mb} Mo)")
+                f.write(chunk)
+        if not is_valid_mp4_header(bytes(header)):
+            raise HTTPException(400, "fichier MP4 invalide ou vide")
+        return pub.enqueue(name, data)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 @app.get("/api/status", dependencies=[Depends(check_token)])
@@ -348,10 +440,58 @@ def _fmt_ts(ts: float | None, zone: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, zone).strftime("%d/%m %H:%M") if ts else "—"
 
 
+def _login_page(next_url: str = "/dashboard", error: str = "") -> str:
+    esc = html.escape
+    err_html = f'<p style="color:#b00020;font-weight:600">{esc(error)}</p>' if error else ""
+    style = ("body{font:14px system-ui,sans-serif;margin:48px auto;max-width:420px;color:#222}"
+             "input[type=password]{width:100%;padding:8px;margin:8px 0 12px;box-sizing:border-box}"
+             "button{padding:8px 16px;cursor:pointer}")
+    return (f"<!doctype html><meta charset=utf-8><title>videocam — connexion</title><style>{style}</style>"
+            f"<h1>videocam — connexion</h1>{err_html}"
+            f'<form method="post" action="/login">'
+            f'<input type="hidden" name="next" value="{esc(_safe_next(next_url))}">'
+            f'<label for="token">Jeton <code>VIDEOCAM_TOKEN</code> :</label>'
+            f'<input id="token" name="token" type="password" autocomplete="current-password" required autofocus>'
+            f'<button type="submit">Se connecter</button></form>')
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(next: str = "/dashboard") -> str:
+    return _login_page(next)
+
+
+@app.post("/login")
+def login_submit(request: Request, token: str = Form(...), next: str = Form("/dashboard"),
+                 pub: Publisher = Depends(get_publisher)):
+    target = _safe_next(next)
+    if not _valid(token.strip()):
+        return HTMLResponse(_login_page(target, "Jeton invalide."), status_code=401)
+    exp = int(pub.clock()) + pub.cfg.session_ttl_seconds
+    resp = RedirectResponse(target, status_code=303)
+    secure = request.url.scheme == "https" or pub.cfg.public_base_url.startswith("https://")
+    resp.set_cookie(
+        SESSION_COOKIE,
+        _sign_session(exp),
+        max_age=pub.cfg.session_ttl_seconds,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.post("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
-def dashboard(key: str = "", pub: Publisher = Depends(get_publisher)) -> str:
-    if not _valid(key):
-        raise HTTPException(401, "clé invalide")
+def dashboard(request: Request, pub: Publisher = Depends(get_publisher)):
+    if not _is_authenticated(request):
+        return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
     zone = ZoneInfo(pub.cfg.timezone)
     st = pub.status()
     esc = html.escape
@@ -360,7 +500,7 @@ def dashboard(key: str = "", pub: Publisher = Depends(get_publisher)) -> str:
         if not a["enabled"]:
             state = "désactivé"
         elif not a["connected"]:
-            state = f'<a href="/oauth/{esc(a["name"])}/start?key={esc(key)}">connecter</a>'
+            state = f'<a href="/oauth/{esc(a["name"])}/start">connecter</a>'
         elif a["paused_until"]:
             state = f"en pause jusqu'au {_fmt_ts(a['paused_until'], zone)}"
         else:
@@ -378,9 +518,11 @@ def dashboard(key: str = "", pub: Publisher = Depends(get_publisher)) -> str:
                       f"<td>{link} {esc((j['error'] or '')[:120])}</td></tr>")
     style = ("body{font:14px system-ui,sans-serif;margin:24px;color:#222}table{border-collapse:collapse;"
              "margin-bottom:24px;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left}"
-             "th{background:#f4f4f4}")
+             "th{background:#f4f4f4}.top{display:flex;justify-content:space-between;align-items:center}")
     return (f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
-            f"<h1>videocam — publication</h1><p>Stock minimal : {st['backlog_days']} jour(s)</p>"
+            f'<div class="top"><h1>videocam — publication</h1>'
+            f'<form method="post" action="/logout"><button type="submit">Déconnexion</button></form></div>'
+            f"<p>Stock minimal : {st['backlog_days']} jour(s)</p>"
             "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>Publiés</th>"
             "<th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th></tr>" + "".join(rows) + "</table>"
             "<h2>Derniers jobs</h2><table><tr><th>Date</th><th>Compte</th><th>État</th><th>Score</th>"
@@ -392,9 +534,9 @@ def _redirect_uri(pub: Publisher, platform: str) -> str:
 
 
 @app.get("/oauth/{name}/start")
-def oauth_start(name: str, key: str, pub: Publisher = Depends(get_publisher)):
-    if not _valid(key):
-        raise HTTPException(401, "clé invalide")
+def oauth_start(name: str, request: Request, pub: Publisher = Depends(get_publisher)):
+    if not _is_authenticated(request):
+        return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
     account = pub.cfg.account(name)
     if account is None:
         raise HTTPException(404, "compte inconnu (voir `accounts` dans publisher.yaml)")

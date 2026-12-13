@@ -116,7 +116,6 @@ def setup_publisher(root: Path, vps_url: str, platforms: list[str]) -> list[dict
 
 def print_next_steps(vps_url: str, env: dict[str, str], accounts: list[dict], roles: set[str]) -> None:
     base = (vps_url or "https://<ton-vps>").rstrip("/")
-    token = env.get("VIDEOCAM_TOKEN", "<VIDEOCAM_TOKEN>")
     typer.echo("\nÉtapes suivantes :")
     step = 1
     if "publisher" in roles:
@@ -128,11 +127,11 @@ def print_next_steps(vps_url: str, env: dict[str, str], accounts: list[dict], ro
             step += 1
         typer.echo(f"{step}. Sur le VPS : sudo bash deploy/install-vps.sh {base.removeprefix('https://')}")
         step += 1
-        typer.echo(f"{step}. Connecte chaque compte (navigateur connecté au bon compte) :")
+        typer.echo(f"{step}. Connecte chaque compte (navigateur connecté au bon compte, saisis VIDEOCAM_TOKEN à l'écran de connexion) :")
         for a in accounts:
-            typer.echo(f"   {a['name']:<14} {base}/oauth/{a['name']}/start?key={token}")
+            typer.echo(f"   {a['name']:<14} {base}/oauth/{a['name']}/start")
         step += 1
     if "worker" in roles:
         typer.echo(f"{step}. Sur le PC : videocam doctor && videocam check, puis "
                    "systemctl --user enable --now videocam-worker (voir deploy/videocam-worker.service)")
-    typer.echo(f"Tableau de bord : {base}/dashboard?key={token}")
+    typer.echo(f"Tableau de bord : {base}/dashboard (authentification par session avec VIDEOCAM_TOKEN)")

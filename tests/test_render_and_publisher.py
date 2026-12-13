@@ -104,12 +104,16 @@ def test_pipeline_on_local_file(source_video, tmp_path, monkeypatch):
     assert pipe.process(str(source_video)) == []                   # déjà traitée
 
 
+FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+
 def test_publisher_receives_and_schedules(tmp_path, monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
     cfg = tmp_path / "publisher.yaml"
     cfg.write_text(f"data_dir: {tmp_path / 'pub'}\npoll_seconds: 3600\n"
+                   "public_base_url: http://testserver\n"
                    "tiktok:\n  enabled: false\n", encoding="utf-8")
     monkeypatch.setenv("VIDEOCAM_PUBLISHER_CONFIG", str(cfg))
     monkeypatch.setenv("VIDEOCAM_TOKEN", "secret")
@@ -120,26 +124,104 @@ def test_publisher_receives_and_schedules(tmp_path, monkeypatch):
         meta = {"title": "Mon clip", "hashtags": ["a"], "clip_key": "vid:12.00", "score": 80,
                 "platforms": ["youtube", "tiktok", "instagram"]}
         r = client.post("/api/clips", data={"meta": json.dumps(meta)},
-                        files={"file": ("c.mp4", b"fake-mp4", "video/mp4")})
+                        files={"file": ("c.mp4", FAKE_MP4, "video/mp4")})
         assert r.status_code == 401
         r = client.post("/api/clips", headers=auth,
-                        data={"meta": json.dumps(meta)}, files={"file": ("c.mp4", b"fake-mp4", "video/mp4")})
+                        data={"meta": json.dumps(meta)}, files={"file": ("c.mp4", FAKE_MP4, "video/mp4")})
         assert r.status_code == 200, r.text
         body = r.json()
         assert sorted(j["account"] for j in body["jobs"]) == ["instagram", "youtube"]  # tiktok désactivé
-        assert client.get(f"/media/{body['file']}").content == b"fake-mp4"
+        # /media est protégé : accès direct refusé, accès par URL signée accepté
+        assert client.get(f"/media/{body['file']}").status_code == 403
+        signed_url = server.publisher.sign_media_url(body["file"])
+        assert client.get(signed_url).content == FAKE_MP4
         # renvoi du même clip (le PC n'a pas reçu la réponse) : pas de doublon
         again = client.post("/api/clips", headers=auth, data={"meta": json.dumps(meta)},
-                            files={"file": ("c.mp4", b"fake-mp4", "video/mp4")}).json()
+                            files={"file": ("c.mp4", FAKE_MP4, "video/mp4")}).json()
         assert again["duplicate"] and again["file"] == body["file"]
         jobs = client.get("/api/jobs", headers=auth).json()
         assert len(jobs) == 2 and {j["status"] for j in jobs} == {"queued"}
         st = client.get("/api/status", headers=auth).json()
         yt = next(a for a in st["accounts"] if a["name"] == "youtube")
         assert yt["queued"] == 1 and yt["connected"] is False and yt["next_slot"]
-        assert client.get("/dashboard?key=nope").status_code == 401
-        assert "Mon clip" in client.get("/dashboard?key=secret").text
-        assert client.get("/oauth/inconnu/start?key=secret").status_code == 404
+        # ?key= ne donne plus accès : redirection vers /login
+        r_no_auth = client.get("/dashboard?key=secret", follow_redirects=False)
+        assert r_no_auth.status_code == 303 and r_no_auth.headers["location"].startswith("/login")
+        # connexion par formulaire -> cookie HttpOnly SameSite=Lax
+        assert client.post("/login", data={"token": "nope", "next": "/dashboard"}).status_code == 401
+        r_login = client.post("/login", data={"token": "secret", "next": "/dashboard"}, follow_redirects=False)
+        assert r_login.status_code == 303 and r_login.headers["location"] == "/dashboard"
+        set_cookie = r_login.headers.get("set-cookie", "").lower()
+        assert "httponly" in set_cookie and "samesite=lax" in set_cookie
+        assert "Mon clip" in client.get("/dashboard").text
+        assert "?key=" not in client.get("/dashboard").text
+        assert client.get(f"/media/{body['file']}").content == FAKE_MP4  # prévisualisation authentifiée
+        assert client.get("/oauth/inconnu/start").status_code == 404
+
+
+def test_publisher_security_upload_and_signed_media(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "publisher.yaml"
+    cfg.write_text(f"data_dir: {tmp_path / 'pub'}\npoll_seconds: 3600\n"
+                   "public_base_url: http://testserver\nmax_upload_mb: 1\n", encoding="utf-8")
+    monkeypatch.setenv("VIDEOCAM_PUBLISHER_CONFIG", str(cfg))
+    monkeypatch.setenv("VIDEOCAM_TOKEN", "secret")
+    from videocam.publisher import server
+
+    auth = {"Authorization": "Bearer secret"}
+    meta = json.dumps({"title": "Test"})
+    with TestClient(server.app) as client:
+        media_dir = server.publisher.media_dir
+        # MP4 invalide -> 400 et aucun fichier résiduel
+        r = client.post("/api/clips", headers=auth, data={"meta": meta},
+                        files={"file": ("bad.mp4", b"not-an-mp4-file-at-all", "video/mp4")})
+        assert r.status_code == 400
+        assert list(media_dir.iterdir()) == []
+        # fichier trop volumineux (> 1 Mo) -> 413 et aucun fichier résiduel
+        big = FAKE_MP4 + b"\x00" * (1024 * 1024 + 64)
+        r = client.post("/api/clips", headers=auth, data={"meta": meta},
+                        files={"file": ("big.mp4", big, "video/mp4")})
+        assert r.status_code == 413
+        assert list(media_dir.iterdir()) == []
+        # URL signée expirée ou falsifiée refusée
+        r = client.post("/api/clips", headers=auth, data={"meta": meta},
+                        files={"file": ("ok.mp4", FAKE_MP4, "video/mp4")})
+        assert r.status_code == 200
+        fname = r.json()["file"]
+        expired = server.publisher.sign_media_url(fname, ttl_seconds=1)
+        server.publisher.clock = lambda: 9e9
+        assert client.get(expired).status_code == 403
+        assert client.get(f"/media/{fname}?exp=99999999999&sig=bad").status_code == 403
+
+
+def test_store_token_encryption_and_migration(tmp_path):
+    import sqlite3
+
+    from videocam.publisher.store import ENC_PREFIX, Store
+
+    db = tmp_path / "publisher.db"
+    # 1. Jetons enregistrés en clair d'abord
+    s_plain = Store(db)
+    s_plain.save_token("yt", {"refresh_token": "plain-secret"})
+    s_plain.conn.close()
+
+    # 2. Ouverture avec clé -> migration transparente vers chiffrement au repos
+    s_enc = Store(db, encryption_key="my-master-key")
+    assert s_enc.get_token("yt") == {"refresh_token": "plain-secret"}
+    s_enc.save_token("tt", {"access_token": "tt-secret"})
+    raw_rows = dict(sqlite3.connect(db).execute("SELECT account, data FROM tokens").fetchall())
+    assert raw_rows["yt"].startswith(ENC_PREFIX) and "plain-secret" not in raw_rows["yt"]
+    assert raw_rows["tt"].startswith(ENC_PREFIX) and "tt-secret" not in raw_rows["tt"]
+    assert s_enc.get_token("tt") == {"access_token": "tt-secret"}
+    s_enc.conn.close()
+
+    # 3. Ouverture sans clé sur base chiffrée -> erreur explicite
+    s_nokey = Store(db)
+    with pytest.raises(RuntimeError, match="VIDEOCAM_TOKENS_KEY"):
+        s_nokey.get_token("yt")
+    s_nokey.conn.close()
 
 
 def _publisher(tmp_path, **extra):

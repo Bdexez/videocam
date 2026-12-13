@@ -110,7 +110,7 @@ def status(config: Path = ConfigOpt) -> None:
         if not a["enabled"]:
             state = "désactivé"
         elif not a["connected"]:
-            state = f"NON CONNECTÉ -> {cfg.shipper.vps_url.rstrip('/')}/oauth/{a['name']}/start?key=<jeton>"
+            state = f"NON CONNECTÉ -> {cfg.shipper.vps_url.rstrip('/')}/oauth/{a['name']}/start"
         elif a["paused_until"]:
             state = f"en pause jusqu'au {fmt(a['paused_until'])}"
         else:
@@ -143,7 +143,7 @@ def check(config: Path = ConfigOpt) -> None:
 @app.command("auth-youtube")
 def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
     """Ancien mode : connexion YouTube en local, affiche le refresh token à mettre sur le VPS.
-    Préfère `https://<vps>/oauth/<compte>/start?key=<jeton>` (plusieurs chaînes possibles)."""
+    Préfère `https://<vps>/oauth/<compte>/start` (plusieurs chaînes possibles)."""
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     from .publisher.platforms import YOUTUBE_SCOPES

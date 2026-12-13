@@ -88,7 +88,7 @@ def test_publisher_check_reports_missing_app_and_connection(tmp_path, monkeypatc
     monkeypatch.setenv("YOUTUBE_CLIENT_ID", "id")
     monkeypatch.setenv("YOUTUBE_CLIENT_SECRET", "secret")
     res = pub.check(pub.cfg.accounts[0])
-    assert not res["ok"] and res["connect"] == "https://vps.example/oauth/yt/start?key=<VIDEOCAM_TOKEN>"
+    assert not res["ok"] and res["connect"] == "https://vps.example/oauth/yt/start"
 
 
 def test_setup_wizard_writes_configs(tmp_path):
@@ -122,7 +122,8 @@ def test_setup_wizard_writes_configs(tmp_path):
     assert w.shipper.vps_url == "https://clips.test" and w.highlights.extra_instructions == "humour"
     p = load_publisher_config(tmp_path / "publisher.yaml")
     assert [(a.name, a.languages) for a in p.accounts] == [("yt-fr", ["fr"]), ("yt-en", ["en"]), ("tt-main", None)]
-    assert "https://clips.test/oauth/yt-en/start?key=" in res.output
+    assert "https://clips.test/oauth/yt-en/start" in res.output
+    assert "?key=" not in res.output
     assert "https://clips.test/oauth/tiktok/callback" in res.output
 
 
