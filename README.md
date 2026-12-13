@@ -38,6 +38,9 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
   (format podcast), sinon vidéo entière sur fond flouté ;
 - côté VPS, le meilleur clip disponible part à chaque créneau, et les clips trop vieux expirent.
 
+> Première installation : suis le guide pas à pas [docs/MISE_EN_ROUTE.md](docs/MISE_EN_ROUTE.md)
+> (serveur, apps YouTube/TikTok/Instagram, clé Anthropic, connexion des comptes).
+
 ## Installation du worker (PC)
 
 Le `.env` du dossier courant est chargé automatiquement par la commande `videocam`.

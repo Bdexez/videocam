@@ -38,7 +38,10 @@ Légende : [x] fait · [ ] à faire
 - [x] `videocam status` depuis le PC, service systemd du worker, `.env.example`
 - [x] README à jour
 
-## 6. À faire de ton côté (impossible à automatiser dans le code)
+## 6. À faire de ton côté (impossible à automatiser dans le code) — guide : docs/MISE_EN_ROUTE.md
+État au 2026-12-03 : pas encore de VPS, d'apps développeur ni de clé Anthropic.
+- [ ] louer un VPS + sous-domaine pointant dessus
+- [ ] créer la clé API Anthropic
 - [ ] créer les apps développeur : Google Cloud (OAuth « Application Web »), TikTok for Developers
       (Content Posting API), Meta (Instagram API with Instagram Login)
 - [ ] remplir le `.env` du VPS et déclarer tes comptes dans `publisher.yaml`
