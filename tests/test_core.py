@@ -1,10 +1,13 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from videocam.config import HighlightsConfig, IngestConfig, PlatformSchedule, RenderConfig
 from videocam.ingest import plan_sections
-from videocam.highlights import (clip_budget, format_transcript, parse_clips, refine_clips,
-                                 select_highlights, sentence_lines)
+from videocam.highlights import (LLMResponse, LLMUsage, chunk_sentence_lines, clip_budget,
+                                 format_transcript, parse_clips, refine_clips, select_highlights,
+                                 sentence_lines)
 from videocam.models import Clip, Segment, Transcript, VideoMeta, Word
 from videocam.publisher.scheduling import day_slots, due_slot, priority, social_caption, youtube_texts
 from videocam.reframe import Face, Sample, plan_crop
@@ -89,7 +92,12 @@ class FakeClient:
 
             def get_final_message(self):
                 block = type("B", (), {"type": "text", "text": FakeClient.PAYLOAD})
-                return type("R", (), {"content": [block], "stop_reason": client.stop_reason, "stop_details": None})
+                usage = type("U", (), {
+                    "input_tokens": 1000, "output_tokens": 200,
+                    "cache_read_input_tokens": 500, "cache_creation_input_tokens": 300,
+                })()
+                return type("R", (), {"content": [block], "stop_reason": client.stop_reason,
+                                      "stop_details": None, "usage": usage})
 
         class _Msgs:
             def stream(self, **kwargs):
@@ -105,15 +113,79 @@ def test_select_highlights_with_fake_api():
     meta = VideoMeta("id", "https://youtu.be/id", "Titre", "Chaîne", "", 60.0,
                      heatmap=[{"start_time": 5, "end_time": 8, "value": 1.0}])
     client = FakeClient()
+    usage = LLMUsage()
     clips = select_highlights(meta, make_transcript(), HighlightsConfig(min_duration=5, max_duration=20),
-                              client=client, extra_instructions="humour")
+                              client=client, extra_instructions="humour", usage_out=usage)
     assert len(clips) == 1 and clips[0].hashtags == ["chat"]
     call = client.calls[0]
     assert call["output_config"]["format"]["type"] == "json_schema"
     assert call["output_config"]["effort"] == "high"
     assert call["fallbacks"] == "default"
     assert "Transcript:" in call["messages"][0]["content"]
-    assert "humour" in call["system"]
+    # Prompt caching activé par défaut
+    assert isinstance(call["system"], list)
+    assert call["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "humour" in call["system"][0]["text"]
+    assert usage.calls == 1 and usage.input_tokens == 1000 and usage.cache_read_tokens == 500
+    assert usage.estimated_cost_usd > 0
+
+
+def test_select_highlights_chunks_long_video_with_overlap_and_custom_provider(tmp_path):
+    from videocam.db import WorkerDB
+
+    # Construit une transcription de 90 min (5400 s) avec une phrase toutes les 10 s
+    words = []
+    for i in range(540):
+        t0 = i * 10.0
+        words.append(Word(t0, t0 + 4.0, f"Phrase{i}"))
+        words.append(Word(t0 + 4.5, t0 + 9.0, "fin."))
+    tr = Transcript("fr", 5400.0, [Segment(0.0, 5400.0, "long", words)])
+    meta = VideoMeta("longvid", "https://youtu.be/longvid", "Podcast 90m", "Pod", "", 5400.0)
+
+    lines = sentence_lines(tr)
+    windows = chunk_sentence_lines(lines, window_s=1800.0, overlap_s=180.0)
+    assert len(windows) >= 3
+    # Vérifie que deux fenêtres consécutives se recouvrent bien
+    assert windows[0][1] > windows[1][0]
+
+    class FakeProvider:
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
+            idx = len(self.prompts)
+            self.prompts.append(user)
+            # Fenêtre 0 et Fenêtre 1 proposent un clip chevauchant dans la zone de recouvrement (~1700s)
+            if idx == 0:
+                payload = '{"clips": [{"start": 100, "end": 130, "title": "Intro fort", "hook": "H1", "description": "d", "hashtags": ["a"], "score": 85, "reason": "r"}, {"start": 1680, "end": 1720, "title": "Overlap low", "hook": "H", "description": "d", "hashtags": [], "score": 75, "reason": "r"}]}'
+            elif idx == 1:
+                payload = '{"clips": [{"start": 1680, "end": 1720, "title": "Overlap high", "hook": "H2", "description": "d", "hashtags": ["b"], "score": 92, "reason": "r"}]}'
+            else:
+                payload = '{"clips": [{"start": 4500, "end": 4535, "title": "Final fort", "hook": "H3", "description": "d", "hashtags": ["c"], "score": 88, "reason": "r"}]}'
+            return LLMResponse(text=payload, stop_reason="end_turn",
+                               usage=LLMUsage(model=cfg.model, input_tokens=5000, output_tokens=300,
+                                              cache_read_tokens=1000 if idx > 0 else 0, calls=1))
+
+    prov = FakeProvider()
+    usage = LLMUsage()
+    cfg = HighlightsConfig(min_duration=20, max_duration=60, chunk_threshold_minutes=45,
+                           chunk_window_minutes=30, chunk_overlap_minutes=3)
+    clips = select_highlights(meta, tr, cfg, provider=prov, usage_out=usage)
+    assert len(prov.prompts) == len(windows)
+    assert all("Transcript window:" in p for p in prov.prompts)
+    titles = [c.title for c in clips]
+    assert "Overlap high" in titles and "Overlap low" not in titles
+    assert "Intro fort" in titles and "Final fort" in titles
+    assert usage.calls == len(windows) and usage.input_tokens == 5000 * len(windows)
+
+    # Enregistrement dans WorkerDB
+    db = WorkerDB(tmp_path / "state.db")
+    db.set_video("longvid", meta.url, "done")
+    db.record_llm_usage("longvid", usage.model, calls=usage.calls, input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens, cache_read_tokens=usage.cache_read_tokens,
+                        estimated_cost_usd=usage.estimated_cost_usd)
+    summary = db.llm_usage_summary("longvid")
+    assert summary["calls"] == len(windows) and summary["estimated_cost_usd"] == pytest.approx(usage.estimated_cost_usd)
 
 
 def test_select_highlights_handles_refusal():

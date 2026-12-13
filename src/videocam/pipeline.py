@@ -16,7 +16,7 @@ import httpx
 from . import ingest
 from .config import Channel, LocalSource, SourceOptions, WorkerConfig
 from .db import WorkerDB
-from .highlights import select_highlights
+from .highlights import LLMUsage, select_highlights
 from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
 from .render import render_clip
@@ -89,8 +89,16 @@ class Pipeline:
                 downloaded.append(audio)
             transcript = transcribe(audio, cfg.transcribe, language=lang,
                                     cache=self.root / "transcripts" / f"{meta.id}.json")
+            usage = LLMUsage(model=cfg.highlights.model)
             clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
-                                      extra_instructions=opts.extra_instructions)
+                                      extra_instructions=opts.extra_instructions, usage_out=usage)
+            if usage.calls > 0:
+                self.db.record_llm_usage(
+                    meta.id, usage.model, calls=usage.calls,
+                    input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                    cache_read_tokens=usage.cache_read_tokens, cache_creation_tokens=usage.cache_creation_tokens,
+                    estimated_cost_usd=usage.estimated_cost_usd,
+                )
             if not clips:
                 self.db.set_video(meta.id, meta.url, "skipped", error="aucun moment retenu")
                 return []

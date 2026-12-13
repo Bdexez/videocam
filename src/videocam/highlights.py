@@ -9,12 +9,76 @@ import json
 import logging
 import math
 import re
+from dataclasses import dataclass
+from typing import Callable, Protocol
 
 from .config import HighlightsConfig
 from .ingest import heatmap_peaks
 from .models import Clip, Transcript, VideoMeta, Word
 
 log = logging.getLogger(__name__)
+
+# Tarifs indicatifs en USD par million de tokens : (input, output)
+_MODEL_PRICING: list[tuple[str, tuple[float, float]]] = [
+    ("opus", (15.0, 75.0)),
+    ("haiku", (0.8, 4.0)),
+    ("sonnet", (3.0, 15.0)),
+]
+
+
+def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
+                      cache_read_tokens: int = 0, cache_creation_tokens: int = 0) -> float:
+    low = model.lower()
+    in_rate, out_rate = next((rates for key, rates in _MODEL_PRICING if key in low), (3.0, 15.0))
+    cost = (
+        input_tokens * in_rate
+        + output_tokens * out_rate
+        + cache_read_tokens * (in_rate * 0.1)
+        + cache_creation_tokens * (in_rate * 1.25)
+    ) / 1_000_000.0
+    return round(cost, 6)
+
+
+@dataclass
+class LLMUsage:
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    calls: int = 0
+
+    def add(self, other: "LLMUsage | None") -> None:
+        if other is None:
+            return
+        if other.model and not self.model:
+            self.model = other.model
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cache_creation_tokens += other.cache_creation_tokens
+        self.calls += other.calls
+
+    @property
+    def estimated_cost_usd(self) -> float:
+        return estimate_cost_usd(
+            self.model, self.input_tokens, self.output_tokens,
+            self.cache_read_tokens, self.cache_creation_tokens,
+        )
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    stop_reason: str | None = None
+    stop_details: object = None
+    usage: LLMUsage | None = None
+
+
+class HighlightProvider(Protocol):
+    """Interface abstraite permettant de brancher d'autres providers LLM (OpenAI, Gemini, local...)."""
+
+    def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse: ...
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SENTENCE_END = re.compile(r"[.!?…]['\")\]]*$")
@@ -98,8 +162,35 @@ def sentence_lines(transcript: Transcript, max_words: int = 28, gap: float = 0.6
     return lines
 
 
+def format_lines(lines: list[tuple[float, float, str]]) -> str:
+    return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" for a, b, t in lines)
+
+
 def format_transcript(transcript: Transcript) -> str:
-    return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" for a, b, t in sentence_lines(transcript))
+    return format_lines(sentence_lines(transcript))
+
+
+def chunk_sentence_lines(lines: list[tuple[float, float, str]], window_s: float,
+                         overlap_s: float) -> list[tuple[float, float, list[tuple[float, float, str]]]]:
+    """Découpe les phrases d'une vidéo longue en fenêtres glissantes avec recouvrement."""
+    if not lines:
+        return []
+    t_min = lines[0][0]
+    t_max = lines[-1][1]
+    if t_max - t_min <= window_s:
+        return [(t_min, t_max, lines)]
+    step = max(60.0, window_s - overlap_s)
+    windows: list[tuple[float, float, list[tuple[float, float, str]]]] = []
+    cur = t_min
+    while cur < t_max:
+        w_end = min(t_max, cur + window_s)
+        chunk = [ln for ln in lines if ln[1] >= cur and ln[0] <= w_end]
+        if chunk:
+            windows.append((cur, w_end, chunk))
+        if w_end >= t_max:
+            break
+        cur += step
+    return windows
 
 
 def clip_budget(duration_s: float, cfg: HighlightsConfig, override: int | None = None) -> int:
@@ -110,21 +201,29 @@ def clip_budget(duration_s: float, cfg: HighlightsConfig, override: int | None =
     return max(1, min(cap, math.ceil(duration_s / 60 / cfg.minutes_per_clip)))
 
 
-def build_user_prompt(meta: VideoMeta, transcript: Transcript) -> str:
-    lines = [
+def build_user_prompt(meta: VideoMeta, transcript: Transcript, *,
+                      lines: list[tuple[float, float, str]] | None = None,
+                      window: tuple[float, float] | None = None) -> str:
+    total_dur = meta.duration or transcript.duration
+    out = [
         f"Video title: {meta.title}",
         f"Channel: {meta.channel}",
-        f"Duration: {meta.duration or transcript.duration:.0f} s",
+        f"Duration: {total_dur:.0f} s",
         f"Spoken language: {transcript.language}",
     ]
+    if window is not None:
+        out.append(f"Transcript window: {window[0]:.0f}s to {window[1]:.0f}s (of {total_dur:.0f}s)")
     if meta.description:
-        lines.append(f"Video description (context only): {meta.description[:600]}")
+        out.append(f"Video description (context only): {meta.description[:600]}")
     peaks = heatmap_peaks(meta.heatmap)
+    if window is not None:
+        peaks = [p for p in peaks if p[1] >= window[0] and p[0] <= window[1]]
     if peaks:
-        lines.append("Most replayed moments (start-end s, intensity 0-1): " +
-                     ", ".join(f"{s:.0f}-{e:.0f} ({v:.2f})" for s, e, v in peaks))
-    lines += ["", "Transcript:", format_transcript(transcript)]
-    return "\n".join(lines)
+        out.append("Most replayed moments (start-end s, intensity 0-1): " +
+                   ", ".join(f"{s:.0f}-{e:.0f} ({v:.2f})" for s, e, v in peaks))
+    formatted = format_lines(lines) if lines is not None else format_transcript(transcript)
+    out += ["", "Transcript:", formatted]
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- recalage
@@ -202,7 +301,7 @@ def parse_clips(payload: str) -> list[Clip]:
     return clips
 
 
-def _call_model(client, cfg: HighlightsConfig, system: str, messages: list[dict]):
+def _call_model(client, cfg: HighlightsConfig, system: str | list[dict], messages: list[dict]):
     """Appel streamé (transcriptions longues + réflexion adaptative : évite les timeouts HTTP)."""
     import anthropic
 
@@ -220,34 +319,108 @@ def _call_model(client, cfg: HighlightsConfig, system: str, messages: list[dict]
         return stream.get_final_message()
 
 
+class AnthropicProvider:
+    """Provider Anthropic avec streaming, sortie JSON structurée et Prompt Caching."""
+
+    def __init__(self, client=None):
+        self._client = client
+
+    def _get_client(self):
+        if self._client is None:
+            import anthropic
+            self._client = anthropic.Anthropic()
+        return self._client
+
+    def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
+        sys_payload: str | list[dict] = (
+            [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+            if cfg.prompt_caching else system
+        )
+        messages = [{"role": "user", "content": user}]
+        resp = _call_model(self._get_client(), cfg, sys_payload, messages)
+        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+        raw_usage = getattr(resp, "usage", None)
+        usage = LLMUsage(
+            model=cfg.model,
+            input_tokens=int(getattr(raw_usage, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(raw_usage, "output_tokens", 0) or 0),
+            cache_read_tokens=int(getattr(raw_usage, "cache_read_input_tokens", 0) or 0),
+            cache_creation_tokens=int(getattr(raw_usage, "cache_creation_input_tokens", 0) or 0),
+            calls=1,
+        )
+        return LLMResponse(
+            text=text,
+            stop_reason=getattr(resp, "stop_reason", None),
+            stop_details=getattr(resp, "stop_details", None),
+            usage=usage,
+        )
+
+
+_PROVIDERS: dict[str, Callable[..., HighlightProvider]] = {
+    "anthropic": lambda client=None: AnthropicProvider(client=client),
+}
+
+
+def register_provider(name: str, factory: Callable[..., HighlightProvider]) -> None:
+    _PROVIDERS[name] = factory
+
+
+def get_provider(name: str, client=None) -> HighlightProvider:
+    factory = _PROVIDERS.get(name)
+    if factory is None:
+        raise ValueError(f"provider LLM inconnu : {name!r} (disponibles : {', '.join(sorted(_PROVIDERS))})")
+    return factory(client=client)
+
+
 def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsConfig, client=None,
-                      *, max_clips: int | None = None, extra_instructions: str | None = None) -> list[Clip]:
+                      *, max_clips: int | None = None, extra_instructions: str | None = None,
+                      provider: HighlightProvider | None = None,
+                      usage_out: LLMUsage | None = None) -> list[Clip]:
     if not transcript.segments:
         return []
-    import anthropic
 
-    client = client or anthropic.Anthropic()
-    budget = clip_budget(meta.duration or transcript.duration, cfg, max_clips)
+    llm = provider or get_provider(cfg.provider, client=client)
+    total_dur = meta.duration or transcript.duration
+    budget = clip_budget(total_dur, cfg, max_clips)
     extra = "\n".join(x for x in (cfg.extra_instructions, extra_instructions) if x)
     system = SYSTEM_PROMPT.format(
         min_d=cfg.min_duration, max_d=cfg.max_duration, max_clips=budget,
         lang=cfg.language_hint or f"the video's language ({transcript.language})",
         extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
     )
-    messages = [{"role": "user", "content": build_user_prompt(meta, transcript)}]
-    resp = _call_model(client, cfg, system, messages)
-    if getattr(resp, "stop_reason", None) == "refusal":
-        details = getattr(resp, "stop_details", None)
-        log.warning("%s : sélection refusée par le modèle (%s)", meta.id, getattr(details, "category", None))
-        return []
-    if getattr(resp, "stop_reason", None) == "max_tokens":
-        log.warning("%s : réponse tronquée (max_tokens), on garde ce qui est lisible", meta.id)
-    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-    try:
-        raw = parse_clips(text)
-    except json.JSONDecodeError:
-        log.error("%s : JSON illisible renvoyé par le modèle", meta.id)
+
+    lines = sentence_lines(transcript)
+    threshold_s = cfg.chunk_threshold_minutes * 60.0
+    if total_dur > threshold_s and len(lines) > 1:
+        windows = chunk_sentence_lines(lines, cfg.chunk_window_minutes * 60.0, cfg.chunk_overlap_minutes * 60.0)
+        log.info("%s : vidéo longue (%.0f min), analyse en %d fenêtre(s) glissante(s)",
+                 meta.id, total_dur / 60, len(windows))
+        prompts = [build_user_prompt(meta, transcript, lines=w_lines, window=(w_a, w_b))
+                   for w_a, w_b, w_lines in windows]
+    else:
+        prompts = [build_user_prompt(meta, transcript, lines=lines)]
+
+    raw: list[Clip] = []
+    total_usage = LLMUsage(model=cfg.model)
+    for user_prompt in prompts:
+        resp = llm.complete(system=system, user=user_prompt, schema=CLIP_SCHEMA, cfg=cfg)
+        total_usage.add(resp.usage)
+        if resp.stop_reason == "refusal":
+            log.warning("%s : sélection refusée par le modèle (%s)", meta.id, getattr(resp.stop_details, "category", None))
+            continue
+        if resp.stop_reason == "max_tokens":
+            log.warning("%s : réponse tronquée (max_tokens), on garde ce qui est lisible", meta.id)
+        try:
+            raw.extend(parse_clips(resp.text))
+        except json.JSONDecodeError:
+            log.error("%s : JSON illisible renvoyé par le modèle", meta.id)
+            continue
+
+    if usage_out is not None:
+        usage_out.add(total_usage)
+    if not raw:
         return []
     clips = refine_clips(raw, transcript, cfg.model_copy(update={"max_clips": budget}))
-    log.info("%s : %d moments proposés, %d retenus (budget %d)", meta.id, len(raw), len(clips), budget)
+    log.info("%s : %d moments proposés, %d retenus (budget %d, coût estimé $%.4f)",
+             meta.id, len(raw), len(clips), budget, total_usage.estimated_cost_usd)
     return clips

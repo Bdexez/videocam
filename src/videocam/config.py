@@ -90,9 +90,14 @@ class TranscribeConfig(BaseModel):
 
 
 class HighlightsConfig(BaseModel):
+    provider: str = "anthropic"
     model: str = "claude-sonnet-5-5"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     fallbacks: bool = True                # repli côté serveur sur un autre modèle en cas de refus
+    prompt_caching: bool = True           # prompt caching Anthropic (réduit le coût des vidéos longues)
+    chunk_threshold_minutes: float = Field(default=45.0, ge=1.0)
+    chunk_window_minutes: float = Field(default=30.0, gt=0.0)
+    chunk_overlap_minutes: float = Field(default=3.0, ge=0.0)
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
     min_score: int = Field(default=70, ge=0, le=100)
@@ -105,6 +110,8 @@ class HighlightsConfig(BaseModel):
     def _check_duration_bounds(self) -> "HighlightsConfig":
         if self.min_duration >= self.max_duration:
             raise ValueError("highlights.min_duration doit être strictement inférieur à max_duration")
+        if self.chunk_overlap_minutes >= self.chunk_window_minutes:
+            raise ValueError("highlights.chunk_overlap_minutes doit être inférieur à chunk_window_minutes")
         return self
 
 

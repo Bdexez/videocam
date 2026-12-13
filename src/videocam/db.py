@@ -30,6 +30,19 @@ CREATE TABLE IF NOT EXISTS clips (
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clips_shipped ON clips(shipped);
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id              TEXT NOT NULL REFERENCES videos(id),
+    model                 TEXT NOT NULL,
+    calls                 INTEGER NOT NULL DEFAULT 1,
+    input_tokens          INTEGER NOT NULL DEFAULT 0,
+    output_tokens         INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd    REAL NOT NULL DEFAULT 0,
+    created_at            REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_video ON llm_usage(video_id);
 """
 
 
@@ -104,3 +117,32 @@ class WorkerDB:
         with self._lock:
             self.conn.execute("UPDATE clips SET shipped=1 WHERE id=?", (clip_id,))
             self.conn.commit()
+
+    def record_llm_usage(self, video_id: str, model: str, *, calls: int = 1, input_tokens: int = 0,
+                         output_tokens: int = 0, cache_read_tokens: int = 0, cache_creation_tokens: int = 0,
+                         estimated_cost_usd: float = 0.0) -> None:
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO llm_usage(video_id, model, calls, input_tokens, output_tokens,
+                                         cache_read_tokens, cache_creation_tokens, estimated_cost_usd, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (video_id, model, calls, input_tokens, output_tokens, cache_read_tokens,
+                 cache_creation_tokens, estimated_cost_usd, time.time()),
+            )
+            self.conn.commit()
+
+    def llm_usage_summary(self, video_id: str | None = None) -> dict:
+        with self._lock:
+            where = "WHERE video_id=?" if video_id else ""
+            params = (video_id,) if video_id else ()
+            row = self.conn.execute(
+                f"""SELECT COALESCE(SUM(calls), 0) AS calls,
+                           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                           COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                           COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                           COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+                           COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd
+                    FROM llm_usage {where}""",
+                params,
+            ).fetchone()
+            return dict(row)
