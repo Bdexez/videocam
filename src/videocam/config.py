@@ -14,19 +14,37 @@ import yaml
 from pydantic import BaseModel, Field
 
 
-class Channel(BaseModel):
-    url: str
+class SourceOptions(BaseModel):
+    """Réglages communs aux sources, surchargent ceux de `highlights` / `shipper`."""
+
+    lang: str | None = None               # code ISO ("fr", "en"...). None = détection auto par Whisper
+    max_clips: int | None = None          # None = valeur de highlights.max_clips
+    extra_instructions: str | None = None  # ligne éditoriale propre à cette source
+    accounts: list[str] | None = None     # comptes cibles sur le VPS (None = shipper.accounts)
+
+
+class Channel(SourceOptions):
+    url: str                              # chaîne, onglet /videos /streams /podcasts, ou playlist
     name: str | None = None
-    lang: str | None = None  # code ISO ("fr", "en"...). None = détection auto par Whisper
+
+
+class LocalSource(SourceOptions):
+    """Dossier surveillé : chaque nouvelle vidéo déposée est découpée (tes propres contenus)."""
+
+    path: Path
+    patterns: list[str] = Field(default_factory=lambda: ["*.mp4", "*.mkv", "*.mov", "*.webm"])
+    min_age_s: int = 60                   # attend que le fichier ne bouge plus (copie en cours)
 
 
 class SourcesConfig(BaseModel):
     channels: list[Channel] = Field(default_factory=list)
+    local_dirs: list[LocalSource] = Field(default_factory=list)
     poll_minutes: int = 30
     max_videos_per_poll: int = 3          # par chaîne
     min_duration_s: int = 300             # ignore les vidéos trop courtes (déjà des shorts, etc.)
     max_duration_s: int = 4 * 3600
     max_age_days: int = 7                 # ne remonte pas tout l'historique de la chaîne
+    max_attempts: int = 3                 # nouvelles tentatives sur une vidéo en échec
 
 
 class IngestConfig(BaseModel):
@@ -34,6 +52,11 @@ class IngestConfig(BaseModel):
     prefer_avc: bool = True               # H.264 se décode beaucoup plus vite que l'AV1/VP9
     cookies_file: str | None = None       # cookies.txt exporté du navigateur si YouTube bloque
     keep_media: bool = False              # supprime les vidéos sources après rendu
+    # "sections" : ne télécharge que les passages retenus (+ marge) ; "full" : vidéo entière ;
+    # "auto" : sections si les clips couvrent moins de `sections_max_ratio` de la vidéo.
+    download_mode: Literal["auto", "sections", "full"] = "auto"
+    sections_max_ratio: float = 0.35
+    section_padding_s: float = 2.0
 
 
 class TranscribeConfig(BaseModel):
@@ -46,7 +69,10 @@ class TranscribeConfig(BaseModel):
 
 class HighlightsConfig(BaseModel):
     model: str = "claude-sonnet-5-5"
-    max_clips: int = 5
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    fallbacks: bool = True                # repli côté serveur sur un autre modèle en cas de refus
+    max_clips: int = 8                    # plafond absolu par vidéo
+    minutes_per_clip: float = 2.5         # au plus 1 clip par 2,5 min de vidéo (évite de forcer du remplissage)
     min_score: int = 70                   # 0-100, score de potentiel viral donné par le modèle
     min_duration: float = 20.0
     max_duration: float = 60.0
@@ -72,7 +98,9 @@ class RenderConfig(BaseModel):
     width: int = 1080
     height: int = 1920
     fps: int = 30
-    layout: Literal["auto", "crop", "blur"] = "auto"
+    # auto : suivi de visage, « split » si deux intervenants côte à côte, sinon fond flouté
+    layout: Literal["auto", "crop", "split", "blur"] = "auto"
+    allow_split: bool = True              # autorise le split haut/bas en mode auto
     encoder: Literal["auto", "nvenc", "x264"] = "auto"
     quality: int = 20                     # CRF (x264) / CQ (NVENC)
     loudness_lufs: float = -14.0
@@ -80,14 +108,22 @@ class RenderConfig(BaseModel):
     hook_overlay: bool = True
     hook_seconds: float = 3.0
     face_sample_fps: float = 3.0
+    workers: int = 2                      # clips rendus en parallèle (NVENC grand public : ≤ 5 sessions)
 
 
 class ShipperConfig(BaseModel):
     vps_url: str | None = None            # ex. https://clips.mondomaine.fr ; None = pas d'envoi
     token_env: str = "VIDEOCAM_TOKEN"
-    platforms: list[Literal["youtube", "tiktok", "instagram"]] = Field(
-        default_factory=lambda: ["youtube", "tiktok", "instagram"]
-    )
+    # Comptes cibles, par nom de compte du publisher (ex. "yt-main") ou par plateforme
+    # ("youtube" = tous les comptes YouTube). Vide = tous les comptes actifs du VPS.
+    accounts: list[str] = Field(default_factory=list)
+    platforms: list[str] | None = None    # ancien nom de `accounts`, conservé pour compatibilité
+    # Contre-pression : on ne lance pas de nouvelle vidéo si la file du VPS couvre déjà
+    # plus de `max_backlog_days` jours de publications. 0 = désactivé.
+    max_backlog_days: float = 4.0
+
+    def targets(self, override: list[str] | None = None) -> list[str]:
+        return list(override if override is not None else (self.accounts or self.platforms or []))
 
 
 class WorkerConfig(BaseModel):

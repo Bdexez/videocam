@@ -60,6 +60,12 @@ class VideoMeta:
     duration: float
     upload_date: str | None = None
     heatmap: list[dict] = field(default_factory=list)  # "les plus revus" YouTube, si dispo
+    description: str = ""
+    local_path: str | None = None                       # source locale (dossier surveillé)
+
+    @property
+    def is_local(self) -> bool:
+        return self.local_path is not None
 
 
 @dataclass

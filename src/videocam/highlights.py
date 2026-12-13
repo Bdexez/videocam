@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 
 from .config import HighlightsConfig
@@ -15,6 +16,7 @@ from .models import Clip, Transcript, VideoMeta, Word
 
 log = logging.getLogger(__name__)
 
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SENTENCE_END = re.compile(r"[.!?…]['\")\]]*$")
 
 CLIP_SCHEMA: dict = {
@@ -60,30 +62,63 @@ Rules:
 - Never select sponsor reads, intros, outros, or calls to subscribe.
 - Clips must not overlap. Prefer variety over several clips on the same topic.
 - "Most replayed" peaks are a strong signal of audience interest, but confirm them in the transcript.
-- start and end are in seconds and must come from the transcript timestamps.
+- start and end are in seconds and must come from the transcript timestamps: start = the start of a \
+line, end = the end of a line. Each transcript line is one sentence.
+- A clip may span several consecutive lines; do not stitch distant parts together.
 - score is an honest 0-100 estimate of short-form potential. Be strict: most moments deserve less than 60.
 - Return at most {max_clips} clips, best first. Return an empty list if nothing is good enough.
 
 Writing (in {lang}):
 - title: at most 70 characters, curiosity-driven but truthful, no emoji spam;
 - hook: on-screen text for the first seconds, at most 7 words;
-- description: one or two sentences;
+- description: one or two sentences that make people want to watch, no clickbait lies;
 - hashtags: 3 to 5 relevant tags, without the # sign;
 - reason: one sentence explaining why this moment works.
 {extra}"""
 
 
+def sentence_lines(transcript: Transcript, max_words: int = 28, gap: float = 0.6) -> list[tuple[float, float, str]]:
+    """Découpe la transcription en phrases horodatées à partir des mots.
+
+    Les segments Whisper font souvent 10-30 s : en donnant à l'IA une ligne par phrase, les bornes
+    qu'elle choisit tombent directement sur des débuts/fins de phrase réels.
+    """
+    words = transcript.words
+    if not words:
+        return [(s.start, s.end, s.text) for s in transcript.segments if s.text]
+    lines: list[tuple[float, float, str]] = []
+    cur: list[Word] = []
+    for i, w in enumerate(words):
+        cur.append(w)
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if (nxt is None or SENTENCE_END.search(w.text) or len(cur) >= max_words
+                or nxt.start - w.end > gap):
+            lines.append((cur[0].start, cur[-1].end, " ".join(x.text for x in cur)))
+            cur = []
+    return lines
+
+
 def format_transcript(transcript: Transcript) -> str:
-    return "\n".join(f"[{s.start:.1f}-{s.end:.1f}] {s.text}" for s in transcript.segments)
+    return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" for a, b, t in sentence_lines(transcript))
+
+
+def clip_budget(duration_s: float, cfg: HighlightsConfig, override: int | None = None) -> int:
+    """Nombre maximal de clips demandé pour une vidéo : proportionnel à sa durée, plafonné."""
+    cap = override or cfg.max_clips
+    if cfg.minutes_per_clip <= 0 or duration_s <= 0:
+        return cap
+    return max(1, min(cap, math.ceil(duration_s / 60 / cfg.minutes_per_clip)))
 
 
 def build_user_prompt(meta: VideoMeta, transcript: Transcript) -> str:
     lines = [
         f"Video title: {meta.title}",
         f"Channel: {meta.channel}",
-        f"Duration: {meta.duration:.0f} s",
+        f"Duration: {meta.duration or transcript.duration:.0f} s",
         f"Spoken language: {transcript.language}",
     ]
+    if meta.description:
+        lines.append(f"Video description (context only): {meta.description[:600]}")
     peaks = heatmap_peaks(meta.heatmap)
     if peaks:
         lines.append("Most replayed moments (start-end s, intensity 0-1): " +
@@ -167,32 +202,52 @@ def parse_clips(payload: str) -> list[Clip]:
     return clips
 
 
-def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsConfig, client=None) -> list[Clip]:
+def _call_model(client, cfg: HighlightsConfig, system: str, messages: list[dict]):
+    """Appel streamé (transcriptions longues + réflexion adaptative : évite les timeouts HTTP)."""
+    import anthropic
+
+    kwargs: dict = dict(
+        model=cfg.model, max_tokens=32000, system=system, messages=messages,
+        output_config={"effort": cfg.effort, "format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
+    )
+    if cfg.fallbacks:
+        try:
+            with client.beta.messages.stream(**kwargs, betas=[FALLBACK_BETA], fallbacks="default") as stream:
+                return stream.get_final_message()
+        except anthropic.BadRequestError as exc:  # modèle/plateforme sans repli serveur
+            log.warning("repli serveur refusé (%s), appel simple", exc)
+    with client.messages.stream(**kwargs) as stream:
+        return stream.get_final_message()
+
+
+def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsConfig, client=None,
+                      *, max_clips: int | None = None, extra_instructions: str | None = None) -> list[Clip]:
     if not transcript.segments:
         return []
     import anthropic
 
     client = client or anthropic.Anthropic()
+    budget = clip_budget(meta.duration or transcript.duration, cfg, max_clips)
+    extra = "\n".join(x for x in (cfg.extra_instructions, extra_instructions) if x)
     system = SYSTEM_PROMPT.format(
-        min_d=cfg.min_duration, max_d=cfg.max_duration, max_clips=cfg.max_clips,
+        min_d=cfg.min_duration, max_d=cfg.max_duration, max_clips=budget,
         lang=cfg.language_hint or f"the video's language ({transcript.language})",
-        extra=f"\nEditorial line of the account:\n{cfg.extra_instructions}" if cfg.extra_instructions else "",
+        extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
     )
     messages = [{"role": "user", "content": build_user_prompt(meta, transcript)}]
-    try:
-        resp = client.messages.create(
-            model=cfg.model, max_tokens=8000, system=system, messages=messages,
-            output_config={"format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
-        )
-    except anthropic.BadRequestError as exc:  # modèle sans sorties structurées
-        log.warning("sorties structurées refusées (%s), repli sur JSON libre", exc)
-        resp = client.messages.create(
-            model=cfg.model, max_tokens=8000,
-            system=system + "\nAnswer with a single JSON object {\"clips\": [...]} and nothing else.",
-            messages=messages,
-        )
+    resp = _call_model(client, cfg, system, messages)
+    if getattr(resp, "stop_reason", None) == "refusal":
+        details = getattr(resp, "stop_details", None)
+        log.warning("%s : sélection refusée par le modèle (%s)", meta.id, getattr(details, "category", None))
+        return []
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        log.warning("%s : réponse tronquée (max_tokens), on garde ce qui est lisible", meta.id)
     text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-    raw = parse_clips(text)
-    clips = refine_clips(raw, transcript, cfg)
-    log.info("%s : %d moments proposés, %d retenus", meta.id, len(raw), len(clips))
+    try:
+        raw = parse_clips(text)
+    except json.JSONDecodeError:
+        log.error("%s : JSON illisible renvoyé par le modèle", meta.id)
+        return []
+    clips = refine_clips(raw, transcript, cfg.model_copy(update={"max_clips": budget}))
+    log.info("%s : %d moments proposés, %d retenus (budget %d)", meta.id, len(raw), len(clips), budget)
     return clips

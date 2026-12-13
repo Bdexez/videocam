@@ -60,9 +60,12 @@ def clip_words(words: list[Word], start: float, end: float) -> list[Word]:
     return out
 
 
-def build_ass(words: list[Word], duration: float, cfg: RenderConfig, hook: str | None = None) -> str:
+def build_ass(words: list[Word], duration: float, cfg: RenderConfig, hook: str | None = None,
+              center: bool = False) -> str:
+    """`center` : sous-titres au milieu de l'écran (mise en page split, à la jonction des deux cadres)."""
     st: SubtitleStyle = cfg.subtitles
     bold = -1 if st.bold else 0
+    align, margin_v = (5, 0) if center else (2, st.margin_v)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {cfg.width}
@@ -72,7 +75,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{st.font},{st.size},{ass_color(st.color)},{ass_color(st.highlight_color)},{ass_color(st.outline_color)},{ass_color("#000000", 0x80)},{bold},0,0,0,100,100,0,0,1,{st.outline},2,2,80,80,{st.margin_v},1
+Style: Sub,{st.font},{st.size},{ass_color(st.color)},{ass_color(st.highlight_color)},{ass_color(st.outline_color)},{ass_color("#000000", 0x80)},{bold},0,0,0,100,100,0,0,1,{st.outline},2,{align},80,80,{margin_v},1
 Style: Hook,{st.font},{int(st.size * 0.78)},{ass_color("#000000")},{ass_color("#000000")},{ass_color("#FFFFFF")},{ass_color("#FFFFFF")},{bold},0,0,0,100,100,0,0,3,18,0,8,90,90,300,1
 
 [Events]

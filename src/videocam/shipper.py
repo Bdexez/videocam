@@ -25,12 +25,18 @@ class Shipper:
 
     def send(self, path: Path, meta_json: str) -> dict:
         meta = json.loads(meta_json)
-        meta["platforms"] = list(self.cfg.platforms)
+        if not meta.get("accounts"):
+            meta["accounts"] = self.cfg.targets()
         with path.open("rb") as f:
             r = self.client.post(
                 "/api/clips",
                 data={"meta": json.dumps(meta, ensure_ascii=False)},
                 files={"file": (path.name, f, "video/mp4")},
             )
+        r.raise_for_status()
+        return r.json()
+
+    def status(self) -> dict:
+        r = self.client.get("/api/status", timeout=15)
         r.raise_for_status()
         return r.json()

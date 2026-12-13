@@ -1,11 +1,13 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from videocam.config import HighlightsConfig, PlatformSchedule, RenderConfig
-from videocam.highlights import parse_clips, refine_clips, select_highlights
+from videocam.config import HighlightsConfig, IngestConfig, PlatformSchedule, RenderConfig
+from videocam.ingest import plan_sections
+from videocam.highlights import (clip_budget, format_transcript, parse_clips, refine_clips,
+                                 select_highlights, sentence_lines)
 from videocam.models import Clip, Segment, Transcript, VideoMeta, Word
 from videocam.publisher.scheduling import next_slot, social_caption, youtube_texts
-from videocam.reframe import Sample, plan_crop
+from videocam.reframe import Face, Sample, plan_crop
 from videocam.subtitles import ass_color, ass_time, build_ass, chunk_words, clip_words
 
 
@@ -66,24 +68,74 @@ def test_parse_clips_tolerates_surrounding_text():
 
 
 class FakeClient:
-    class _Msgs:
-        def create(self, **kwargs):
-            assert kwargs["output_config"]["format"]["type"] == "json_schema"
-            assert "Transcript:" in kwargs["messages"][0]["content"]
-            block = type("B", (), {"type": "text", "text": '{"clips": [{"start": 2.3, "end": 17.2, '
-                       '"title": "Les chats", "hook": "Personne ne le sait", "description": "d", '
-                       '"hashtags": ["#chat"], "score": 88, "reason": "r"}]}'})
-            return type("R", (), {"content": [block]})
+    """Imite client.beta.messages.stream(...) / client.messages.stream(...) du SDK Anthropic."""
 
-    messages = _Msgs()
+    PAYLOAD = ('{"clips": [{"start": 2.3, "end": 17.2, "title": "Les chats", "hook": "Personne ne le sait", '
+               '"description": "d", "hashtags": ["#chat"], "score": 88, "reason": "r"}]}')
+
+    def __init__(self, stop_reason="end_turn"):
+        self.calls = []
+        client = self
+
+        class _Stream:
+            def __init__(self, kwargs):
+                self.kwargs = kwargs
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_final_message(self):
+                block = type("B", (), {"type": "text", "text": FakeClient.PAYLOAD})
+                return type("R", (), {"content": [block], "stop_reason": client.stop_reason, "stop_details": None})
+
+        class _Msgs:
+            def stream(self, **kwargs):
+                client.calls.append(kwargs)
+                return _Stream(kwargs)
+
+        self.stop_reason = stop_reason
+        self.messages = _Msgs()
+        self.beta = type("Beta", (), {"messages": _Msgs()})()
 
 
 def test_select_highlights_with_fake_api():
     meta = VideoMeta("id", "https://youtu.be/id", "Titre", "Chaîne", "", 60.0,
                      heatmap=[{"start_time": 5, "end_time": 8, "value": 1.0}])
+    client = FakeClient()
     clips = select_highlights(meta, make_transcript(), HighlightsConfig(min_duration=5, max_duration=20),
-                              client=FakeClient())
+                              client=client, extra_instructions="humour")
     assert len(clips) == 1 and clips[0].hashtags == ["chat"]
+    call = client.calls[0]
+    assert call["output_config"]["format"]["type"] == "json_schema"
+    assert call["output_config"]["effort"] == "high"
+    assert call["fallbacks"] == "default"
+    assert "Transcript:" in call["messages"][0]["content"]
+    assert "humour" in call["system"]
+
+
+def test_select_highlights_handles_refusal():
+    meta = VideoMeta("id", "https://youtu.be/id", "Titre", "Chaîne", "", 60.0)
+    clips = select_highlights(meta, make_transcript(), HighlightsConfig(min_duration=5, max_duration=20),
+                              client=FakeClient(stop_reason="refusal"))
+    assert clips == []
+
+
+def test_sentence_lines_give_precise_timestamps():
+    lines = sentence_lines(make_transcript())
+    assert lines[0][2] == "Bonjour à tous."
+    assert lines[1][0] == 1.5 and lines[1][2].startswith("Aujourd'hui")
+    assert "[1.5-" in format_transcript(make_transcript())
+
+
+def test_clip_budget_scales_with_duration():
+    cfg = HighlightsConfig(max_clips=8, minutes_per_clip=2.5)
+    assert clip_budget(4 * 60, cfg) == 2
+    assert clip_budget(3600, cfg) == 8
+    assert clip_budget(3600, cfg, override=3) == 3
+    assert clip_budget(30, cfg) == 1
 
 
 # ------------------------------------------------------------------ recadrage
@@ -96,6 +148,17 @@ def test_plan_crop_holds_then_jumps():
     assert plan.layout == "crop" and plan.crop_w == 608
     assert len(plan.keyframes) == 2
     assert plan.keyframes[1][0] == 5.0
+
+
+def test_plan_crop_splits_two_speakers():
+    a, b = Face(480, 400, 160, 200), Face(1440, 420, 150, 190)
+    samples = [Sample(i / 3, a.cx, [a, b]) for i in range(30)]
+    plan = plan_crop(samples, 1920, 1080)
+    assert plan.layout == "split"
+    (x1, y1, w1, h1), (x2, y2, w2, h2) = plan.regions
+    assert x1 < x2 and abs(w1 / h1 - 9 / 8) < 0.02
+    assert x1 <= 480 <= x1 + w1 and x2 <= 1440 <= x2 + w2
+    assert plan_crop(samples, 1920, 1080, allow_split=False).layout == "crop"
 
 
 def test_plan_crop_falls_back_to_blur_without_faces():
@@ -121,3 +184,14 @@ def test_captions():
     title, desc, tags = youtube_texts(meta, True, True)
     assert title == "Un titre #Shorts" and "Source : Chaîne" in desc and tags == ["chat", "fun"]
     assert social_caption(meta, False).count("#") == 2
+
+
+# ------------------------------------------------------------------ téléchargement partiel
+
+def test_plan_sections_merges_and_decides():
+    cfg = IngestConfig(section_padding_s=2, sections_max_ratio=0.35)
+    ranges = plan_sections([(100, 130), (135, 160), (1000, 1050)], 3600, cfg)
+    assert ranges == [(98.0, 162.0), (998.0, 1052.0)]
+    assert plan_sections([(0, 500)], 600, cfg) is None                       # presque toute la vidéo
+    assert plan_sections([(0, 500)], 600, cfg.model_copy(update={"download_mode": "sections"})) == [(0.0, 502.0)]
+    assert plan_sections([(10, 40)], 3600, cfg.model_copy(update={"download_mode": "full"})) is None

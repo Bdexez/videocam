@@ -8,13 +8,18 @@ Stratégie pour limiter la bande passante et le temps :
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import subprocess
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yt_dlp
 
-from .config import Channel, IngestConfig, SourcesConfig
+from .config import Channel, IngestConfig, LocalSource, SourcesConfig
 from .models import VideoMeta
 
 log = logging.getLogger(__name__)
@@ -37,20 +42,26 @@ def _base_opts(cfg: IngestConfig) -> dict:
 
 def _channel_videos_url(url: str) -> str:
     url = url.rstrip("/")
-    if "list=" in url or url.endswith(("/videos", "/streams")):
+    if "list=" in url or url.endswith(("/videos", "/streams", "/podcasts", "/featured")):
         return url
     return url + "/videos"
 
 
-def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig) -> list[str]:
-    """URLs des dernières vidéos longues d'une chaîne (extraction « à plat », très rapide)."""
+@dataclass
+class Entry:
+    id: str
+    url: str
+
+
+def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig) -> list[Entry]:
+    """Dernières vidéos longues d'une chaîne ou playlist (extraction « à plat », très rapide)."""
     opts = _base_opts(cfg) | {
         "extract_flat": "in_playlist",
         "playlistend": max(sources.max_videos_per_poll * 3, 10),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(_channel_videos_url(channel.url), download=False)
-    urls: list[str] = []
+    out: list[Entry] = []
     for entry in info.get("entries") or []:
         if not entry or not entry.get("id"):
             continue
@@ -59,10 +70,10 @@ def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig)
             continue
         if entry.get("live_status") in {"is_live", "is_upcoming"}:
             continue
-        urls.append(entry.get("url") or f"https://www.youtube.com/watch?v={entry['id']}")
-        if len(urls) >= sources.max_videos_per_poll:
+        out.append(Entry(entry["id"], entry.get("url") or f"https://www.youtube.com/watch?v={entry['id']}"))
+        if len(out) >= sources.max_videos_per_poll:
             break
-    return urls
+    return out
 
 
 def fetch_meta(url: str, cfg: IngestConfig) -> VideoMeta:
@@ -77,6 +88,7 @@ def fetch_meta(url: str, cfg: IngestConfig) -> VideoMeta:
         duration=float(info.get("duration") or 0),
         upload_date=info.get("upload_date"),
         heatmap=info.get("heatmap") or [],
+        description=(info.get("description") or "")[:2000],
     )
 
 
@@ -123,6 +135,93 @@ def download_video(meta: VideoMeta, out_dir: Path, cfg: IngestConfig) -> Path:
     path = _download(meta.url, opts)
     log.info("vidéo téléchargée : %s", path.name)
     return path
+
+
+def plan_sections(spans: list[tuple[float, float]], duration: float, cfg: IngestConfig,
+                  merge_gap: float = 8.0) -> list[tuple[float, float]] | None:
+    """Plages à télécharger (avec marge, fusionnées) ou None s'il vaut mieux prendre la vidéo entière."""
+    if cfg.download_mode == "full" or not spans:
+        return None
+    pad = cfg.section_padding_s
+    ranges: list[list[float]] = []
+    for a, b in sorted(spans):
+        a, b = max(0.0, a - pad), (b + pad if duration <= 0 else min(duration, b + pad))
+        if ranges and a - ranges[-1][1] <= merge_gap:
+            ranges[-1][1] = max(ranges[-1][1], b)
+        else:
+            ranges.append([a, b])
+    covered = sum(b - a for a, b in ranges)
+    if cfg.download_mode == "auto" and (duration <= 0 or covered / duration > cfg.sections_max_ratio):
+        return None
+    return [(round(a, 3), round(b, 3)) for a, b in ranges]
+
+
+@dataclass
+class MediaPart:
+    """Fichier vidéo couvrant [offset, offset + durée] de la vidéo d'origine."""
+
+    path: Path
+    offset: float = 0.0
+    end: float | None = None
+
+    def covers(self, start: float, end: float) -> bool:
+        return start >= self.offset - 0.01 and (self.end is None or end <= self.end + 0.01)
+
+
+def download_sections(meta: VideoMeta, ranges: list[tuple[float, float]], out_dir: Path,
+                      cfg: IngestConfig) -> list[MediaPart]:
+    """Ne télécharge que les plages utiles. yt-dlp passe alors par ffmpeg (`-ss` en entrée + copie) :
+    le fichier obtenu démarre exactement à la plage demandée (edit list MP4), à l'image près."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    opts = _base_opts(cfg) | {
+        "format": video_format(cfg),
+        "merge_output_format": "mp4",
+        "outtmpl": str(out_dir / f"{meta.id}.video.%(section_start)d-%(section_end)d.%(ext)s"),
+        "download_ranges": lambda _info, _ydl: [{"start_time": a, "end_time": b} for a, b in ranges],
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(meta.url, download=True)
+    parts = []
+    for d in info.get("requested_downloads") or []:
+        if d.get("filepath") and Path(d["filepath"]).exists():
+            parts.append(MediaPart(Path(d["filepath"]), float(d.get("section_start") or 0.0),
+                                   d.get("section_end")))
+    if len(parts) != len(ranges):
+        raise RuntimeError(f"{len(parts)}/{len(ranges)} sections téléchargées pour {meta.id}")
+    log.info("%d section(s) téléchargée(s) (%.0f s sur %.0f s)", len(parts),
+             sum(b - a for a, b in ranges), meta.duration)
+    return parts
+
+
+# --------------------------------------------------------------------------- sources locales
+
+
+def _probe_duration(path: Path) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return float(json.loads(out).get("format", {}).get("duration") or 0.0)
+
+
+def local_id(path: Path) -> str:
+    st = path.stat()
+    digest = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()
+    return f"local-{digest[:12]}"
+
+
+def list_local_videos(src: LocalSource, sources: SourcesConfig) -> list[Path]:
+    """Vidéos du dossier surveillé assez anciennes pour ne plus être en cours de copie."""
+    if not src.path.is_dir():
+        log.warning("dossier source introuvable : %s", src.path)
+        return []
+    now = time.time()
+    files = {f for pattern in src.patterns for f in src.path.glob(pattern) if f.is_file()}
+    return sorted((f for f in files if now - f.stat().st_mtime >= src.min_age_s), key=lambda f: f.stat().st_mtime)
+
+
+def local_meta(path: Path) -> VideoMeta:
+    path = path.resolve()
+    return VideoMeta(id=local_id(path), url=path.as_uri(), title=path.stem.replace("_", " "),
+                     channel="", channel_url="", duration=_probe_duration(path), local_path=str(path))
 
 
 def heatmap_peaks(heatmap: list[dict], top: int = 8, min_gap: float = 30.0) -> list[tuple[float, float, float]]:

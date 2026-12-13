@@ -6,12 +6,17 @@ import logging
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx
+
 from . import ingest
-from .config import Channel, WorkerConfig
+from .config import Channel, LocalSource, SourceOptions, WorkerConfig
 from .db import WorkerDB
 from .highlights import select_highlights
+from .ingest import MediaPart
+from .models import Clip, Transcript, VideoMeta
 from .render import render_clip
 from .shipper import Shipper
 from .transcribe import transcribe
@@ -25,73 +30,178 @@ def slugify(text: str, max_len: int = 40) -> str:
     return text[:max_len].strip("-") or "clip"
 
 
+def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: list[str], layout: str) -> dict:
+    source_url = None
+    if not meta.is_local:
+        source_url = f"{meta.url}&t={int(clip.start)}s" if "?" in meta.url else meta.url
+    return {
+        "clip_key": f"{meta.id}:{clip.start:.2f}",   # identifiant stable : le VPS ignore les renvois
+        "title": clip.title, "hook": clip.hook, "description": clip.description,
+        "hashtags": clip.hashtags, "score": clip.score, "reason": clip.reason,
+        "duration": round(clip.duration, 2), "layout": layout,
+        "source_url": source_url, "source_channel": meta.channel or None, "source_title": meta.title,
+        "language": transcript.language, "accounts": accounts,
+    }
+
+
 class Pipeline:
     def __init__(self, cfg: WorkerConfig):
         self.cfg = cfg
         self.root = cfg.workdir
         self.db = WorkerDB(self.root / "state.db")
         self.shipper = Shipper(cfg.shipper) if cfg.shipper.vps_url else None
+        self._backlog_checked = 0.0
+        self._backlogged = False
 
     # ------------------------------------------------------------------ une vidéo
 
-    def process(self, url: str, lang: str | None = None, force: bool = False) -> list[Path]:
+    def process(self, url: str, lang: str | None = None, force: bool = False,
+                source: SourceOptions | None = None) -> list[Path]:
+        """Traite une URL YouTube ou un fichier vidéo local."""
+        path = Path(url).expanduser()
+        meta = ingest.local_meta(path) if path.is_file() else ingest.fetch_meta(url, self.cfg.ingest)
+        return self.process_meta(meta, source=source, lang=lang, force=force)
+
+    def process_meta(self, meta: VideoMeta, source: SourceOptions | None = None, lang: str | None = None,
+                     force: bool = False) -> list[Path]:
         cfg = self.cfg
-        meta = ingest.fetch_meta(url, cfg.ingest)
-        status = self.db.video_status(meta.id)
-        if status in {"done", "skipped"} and not force:
-            log.info("%s déjà traitée (%s)", meta.id, status)
+        opts = source or SourceOptions()
+        lang = lang or opts.lang
+        if self.db.video_status(meta.id) in {"done", "skipped"} and not force:
+            log.info("%s déjà traitée", meta.id)
             return []
         self.db.set_video(meta.id, meta.url, "pending", channel=meta.channel, title=meta.title)
+        self.db.count_attempt(meta.id)
         media = self.root / "media"
+        downloaded: list[Path] = []
         try:
-            audio = ingest.download_audio(meta, media, cfg.ingest)
+            if meta.is_local:
+                audio = Path(meta.local_path)
+            else:
+                audio = ingest.download_audio(meta, media, cfg.ingest)
+                downloaded.append(audio)
             transcript = transcribe(audio, cfg.transcribe, language=lang,
                                     cache=self.root / "transcripts" / f"{meta.id}.json")
-            clips = select_highlights(meta, transcript, cfg.highlights)
+            clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
+                                      extra_instructions=opts.extra_instructions)
             if not clips:
                 self.db.set_video(meta.id, meta.url, "skipped", error="aucun moment retenu")
                 return []
 
-            video = ingest.download_video(meta, media, cfg.ingest)
-            words = transcript.words
-            outputs: list[Path] = []
-            for i, clip in enumerate(clips, 1):
-                out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
-                render_clip(video, clip, words, out, cfg.render,
-                            work_dir=self.root / "work", models_dir=self.root / "models")
-                self.db.add_clip(meta.id, clip.start, clip.end, out, {
-                    "title": clip.title, "hook": clip.hook, "description": clip.description,
-                    "hashtags": clip.hashtags, "score": clip.score, "reason": clip.reason,
-                    "source_url": f"{meta.url}&t={int(clip.start)}s" if "?" in meta.url else meta.url,
-                    "source_channel": meta.channel, "source_title": meta.title,
-                    "language": transcript.language,
-                })
-                outputs.append(out)
+            parts = self._fetch_video(meta, clips)
+            if not meta.is_local:
+                downloaded += [p.path for p in parts]
+            outputs = self._render_all(meta, clips, parts, transcript, cfg.shipper.targets(opts.accounts))
             self.db.set_video(meta.id, meta.url, "done")
-            if not cfg.ingest.keep_media:
-                for p in (audio, video):
-                    p.unlink(missing_ok=True)
             return outputs
         except Exception as exc:
             self.db.set_video(meta.id, meta.url, "failed", error=str(exc)[:2000])
             raise
+        finally:
+            if not cfg.ingest.keep_media:
+                for p in downloaded:
+                    p.unlink(missing_ok=True)
 
-    # ------------------------------------------------------------------ boucle
+    def _fetch_video(self, meta: VideoMeta, clips: list[Clip]) -> list[MediaPart]:
+        if meta.is_local:
+            return [MediaPart(Path(meta.local_path))]
+        media = self.root / "media"
+        ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, self.cfg.ingest)
+        if ranges:
+            try:
+                return ingest.download_sections(meta, ranges, media, self.cfg.ingest)
+            except Exception as exc:
+                log.warning("%s : téléchargement par sections impossible (%s), vidéo entière", meta.id, exc)
+        return [MediaPart(ingest.download_video(meta, media, self.cfg.ingest))]
+
+    def _render_all(self, meta: VideoMeta, clips: list[Clip], parts: list[MediaPart], transcript: Transcript,
+                    accounts: list[str]) -> list[Path]:
+        cfg = self.cfg
+        words = transcript.words
+
+        def render_one(i: int, clip: Clip) -> Path:
+            part = next((p for p in parts if p.covers(clip.start, clip.end)), parts[0])
+            out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
+            plan = render_clip(part.path, clip, words, out, cfg.render, work_dir=self.root / "work",
+                               models_dir=self.root / "models", offset=part.offset)
+            self.db.add_clip(meta.id, clip.start, clip.end, out,
+                             clip_meta(meta, clip, transcript, accounts, plan.layout))
+            return out
+
+        outputs: list[Path] = []
+        errors: list[Exception] = []
+        with ThreadPoolExecutor(max(1, cfg.render.workers), thread_name_prefix="render") as pool:
+            futures = [pool.submit(render_one, i, c) for i, c in enumerate(clips, 1)]
+            for fut in futures:
+                try:
+                    outputs.append(fut.result())
+                except Exception as exc:  # un clip raté ne doit pas faire perdre les autres
+                    log.exception("rendu impossible pour un clip de %s", meta.id)
+                    errors.append(exc)
+        if errors and not outputs:
+            raise errors[0]
+        return outputs
+
+    # ------------------------------------------------------------------ sources
 
     def poll_channel(self, channel: Channel) -> None:
         cfg = self.cfg
-        for url in ingest.list_new_videos(channel, cfg.sources, cfg.ingest):
-            video_id = url.rsplit("=", 1)[-1].rsplit("/", 1)[-1]
-            if self.db.video_status(video_id) in {"done", "skipped", "failed"}:
+        for entry in ingest.list_new_videos(channel, cfg.sources, cfg.ingest):
+            if not self.db.should_process(entry.id, cfg.sources.max_attempts):
+                continue
+            if self.backlogged():
+                return
+            try:
+                meta = ingest.fetch_meta(entry.url, cfg.ingest)
+            except Exception as exc:
+                log.warning("métadonnées indisponibles pour %s : %s", entry.url, exc)
+                self.db.set_video(entry.id, entry.url, "failed", error=str(exc)[:2000])
+                self.db.count_attempt(entry.id)
+                continue
+            if ingest.is_too_old(meta, cfg.sources.max_age_days):
+                self.db.set_video(meta.id, meta.url, "skipped", error="trop ancienne")
                 continue
             try:
-                meta = ingest.fetch_meta(url, cfg.ingest)
-                if ingest.is_too_old(meta, cfg.sources.max_age_days):
-                    self.db.set_video(meta.id, meta.url, "skipped", error="trop ancienne")
-                    continue
-                self.process(url, lang=channel.lang)
+                self.process_meta(meta, source=channel)
             except Exception:
-                log.exception("échec sur %s", url)
+                log.exception("échec sur %s", entry.url)
+            self.ship_pending()
+
+    def poll_local(self, src: LocalSource) -> None:
+        cfg = self.cfg
+        for path in ingest.list_local_videos(src, cfg.sources):
+            try:
+                if not self.db.should_process(ingest.local_id(path), cfg.sources.max_attempts):
+                    continue
+                if self.backlogged():
+                    return
+                meta = ingest.local_meta(path)
+                if meta.duration < cfg.highlights.min_duration:
+                    self.db.set_video(meta.id, meta.url, "skipped", title=meta.title, error="trop courte")
+                    continue
+                self.process_meta(meta, source=src)
+            except Exception:
+                log.exception("échec sur %s", path)
+            self.ship_pending()
+
+    # ------------------------------------------------------------------ envoi
+
+    def backlogged(self) -> bool:
+        """Contre-pression : inutile de produire si le VPS a déjà plusieurs jours de publications en file."""
+        limit = self.cfg.shipper.max_backlog_days
+        if not self.shipper or limit <= 0:
+            return False
+        if time.time() - self._backlog_checked > 300:
+            self._backlog_checked = time.time()
+            try:
+                days = float(self.shipper.status().get("backlog_days") or 0.0)
+            except Exception as exc:
+                log.debug("état du VPS indisponible (%s)", exc)
+                days = 0.0
+            was, self._backlogged = self._backlogged, days > limit
+            if self._backlogged and not was:
+                log.info("file du VPS pleine (%.1f j > %.1f j) : production en pause", days, limit)
+        return self._backlogged
 
     def ship_pending(self) -> int:
         if not self.shipper:
@@ -104,24 +214,42 @@ class Pipeline:
                 continue
             try:
                 self.shipper.send(path, row["meta"])
-                self.db.mark_shipped(row["id"])
-                sent += 1
-                if not self.cfg.ingest.keep_media:
-                    path.unlink(missing_ok=True)
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if 400 <= code < 500 and code not in (401, 403, 408, 409, 429):
+                    log.error("clip %s refusé par le VPS (%s) : %s", path.name, code, exc.response.text[:300])
+                    self.db.mark_shipped(row["id"])
+                    continue
+                log.warning("envoi au VPS impossible (%s), nouvel essai au prochain tour", code)
+                break
             except Exception:
                 log.exception("envoi au VPS impossible pour %s, nouvel essai au prochain tour", path.name)
                 break
+            self.db.mark_shipped(row["id"])
+            sent += 1
+            if not self.cfg.ingest.keep_media:
+                path.unlink(missing_ok=True)
         return sent
+
+    # ------------------------------------------------------------------ boucle
+
+    def run_once(self) -> None:
+        self.ship_pending()
+        for channel in self.cfg.sources.channels:
+            try:
+                self.poll_channel(channel)
+            except Exception:
+                log.exception("échec du scan de %s", channel.url)
+        for src in self.cfg.sources.local_dirs:
+            try:
+                self.poll_local(src)
+            except Exception:
+                log.exception("échec du scan de %s", src.path)
+        self.ship_pending()
 
     def run_forever(self) -> None:
         interval = self.cfg.sources.poll_minutes * 60
         while True:
             started = time.time()
-            for channel in self.cfg.sources.channels:
-                try:
-                    self.poll_channel(channel)
-                except Exception:
-                    log.exception("échec du scan de %s", channel.url)
-                self.ship_pending()
-            self.ship_pending()
+            self.run_once()
             time.sleep(max(30.0, interval - (time.time() - started)))

@@ -62,6 +62,13 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
         send = f"sendcmd=f={cmd_name}," if cmd_name else ""
         chain = (f"[0:v]{send}crop@cam=w={plan.crop_w}:h={plan.crop_h}:x={x0}:y=0,"
                  f"scale={W}:{H}:flags=lanczos,setsar=1")
+    elif plan.layout == "split":
+        half = H // 2
+        (x1, y1, w1, h1), (x2, y2, w2, h2) = plan.regions
+        chain = (f"[0:v]split=2[s0][s1];"
+                 f"[s0]crop={w1}:{h1}:{x1}:{y1},scale={W}:{half}:flags=lanczos,setsar=1[top];"
+                 f"[s1]crop={w2}:{h2}:{x2}:{y2},scale={W}:{H - half}:flags=lanczos,setsar=1[bot];"
+                 f"[top][bot]vstack=inputs=2,setsar=1")
     elif plan.layout == "fit":
         chain = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1")
@@ -75,24 +82,29 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
-                work_dir: Path, models_dir: Path) -> CropPlan:
-    """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus)."""
+                work_dir: Path, models_dir: Path, offset: float = 0.0) -> CropPlan:
+    """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus).
+
+    `offset` : position dans la vidéo d'origine du début de `video` (section téléchargée seule).
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     src_w, src_h = probe(video)
     duration = clip.end - clip.start
+    local_start = max(0.0, clip.start - offset)
 
     if cfg.layout == "blur":
         samples = []
     else:
         model = ensure_face_model(models_dir)
-        samples = track_faces(video, clip.start, clip.end, model, cfg.face_sample_fps)
-    plan = plan_crop(samples, src_w, src_h, cfg.layout)
+        samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps)
+    plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split)
 
     stem = out.stem
     ass_name, cmd_name = f"{stem}.ass", None
     (work_dir / ass_name).write_text(
-        build_ass(clip_words(words, clip.start, clip.end), duration, cfg, clip.hook), encoding="utf-8")
+        build_ass(clip_words(words, clip.start, clip.end), duration, cfg, clip.hook,
+                  center=plan.layout == "split"), encoding="utf-8")
     if plan.layout == "crop" and len(plan.keyframes) > 1:
         cmd_name = f"{stem}.cmd"
         (work_dir / cmd_name).write_text(
@@ -102,7 +114,7 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     tmp_out = work_dir / f"{stem}.tmp.mp4"
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-ss", f"{clip.start:.3f}", "-t", f"{duration:.3f}", "-i", str(video.resolve()),
+        "-ss", f"{local_start:.3f}", "-t", f"{duration:.3f}", "-i", str(video.resolve()),
         "-filter_complex",
         video_filter(plan, cfg, ass_name, cmd_name)
         + f";[0:a]loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]",
@@ -111,8 +123,14 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         "-c:a", "aac", "-b:a", "192k", "-ac", "2",
         "-movflags", "+faststart", str(tmp_out.resolve()),
     ]
-    _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
-    shutil.move(tmp_out, out)
+    try:
+        _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
+        shutil.move(tmp_out, out)
+    finally:
+        for name in (ass_name, cmd_name):
+            if name:
+                (work_dir / name).unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
     log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s)", out.name, plan.layout, duration,
              plan.face_ratio * 100, encoder)
     return plan
