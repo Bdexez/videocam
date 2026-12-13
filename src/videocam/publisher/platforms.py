@@ -449,3 +449,88 @@ def exchange_code(account: AccountConfig, code: str, redirect_uri: str) -> dict:
     if account.platform == "tiktok":
         return tiktok_exchange_code(code, redirect_uri)
     return instagram_exchange_code(code, redirect_uri, account.api_version)
+
+
+# =============================================================================== analytics
+
+
+def fetch_metrics(account: AccountConfig, remote_ids: list[str], store: Store) -> dict[str, dict[str, int]]:
+    """Récupère les métriques basiques (vues, likes, commentaires) des clips publiés d'un compte.
+    Renvoie `{remote_id: {"views": int, "likes": int, "comments": int}}`.
+    """
+    ids = [rid for rid in dict.fromkeys(remote_ids) if rid]
+    if not ids or not is_connected(account, store):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    try:
+        if account.platform == "youtube":
+            from google.oauth2.credentials import Credentials
+            from googleapiclient.discovery import build
+
+            creds = Credentials(
+                token=None,
+                refresh_token=_youtube_refresh_token(account, store),
+                client_id=require_env("YOUTUBE_CLIENT_ID"),
+                client_secret=require_env("YOUTUBE_CLIENT_SECRET"),
+                token_uri=GOOGLE_TOKEN,
+                scopes=YOUTUBE_SCOPES,
+            )
+            youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
+            for i in range(0, len(ids), 50):
+                batch = ids[i: i + 50]
+                resp = youtube.videos().list(part="statistics", id=",".join(batch)).execute()
+                for item in resp.get("items") or []:
+                    st = item.get("statistics") or {}
+                    out[str(item["id"])] = {
+                        "views": int(st.get("viewCount") or 0),
+                        "likes": int(st.get("likeCount") or 0),
+                        "comments": int(st.get("commentCount") or 0),
+                    }
+            return out
+
+        if account.platform == "tiktok":
+            token = _tiktok_access_token(account, store)
+            headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
+            with httpx.Client(base_url=TIKTOK_API, headers=headers, timeout=30) as client:
+                for i in range(0, len(ids), 20):
+                    batch = ids[i: i + 20]
+                    data = _tiktok_post(
+                        client,
+                        "/v2/video/query/?fields=id,view_count,like_count,comment_count",
+                        {"filters": {"video_ids": batch}},
+                    )
+                    for item in data.get("videos") or []:
+                        out[str(item["id"])] = {
+                            "views": int(item.get("view_count") or 0),
+                            "likes": int(item.get("like_count") or 0),
+                            "comments": int(item.get("comment_count") or 0),
+                        }
+            return out
+
+        tok = _instagram_token(account, store)
+        base = f"{IG_GRAPH}/{account.api_version}"
+        auth = {"access_token": tok["access_token"]}
+        with httpx.Client(timeout=30) as client:
+            for mid in ids:
+                r = client.get(f"{base}/{mid}", params={**auth, "fields": "like_count,comments_count"})
+                if r.status_code >= 400:
+                    continue
+                body = r.json()
+                views = 0
+                ri = client.get(f"{base}/{mid}/insights", params={**auth, "metric": "views"})
+                if ri.status_code >= 400:
+                    ri = client.get(f"{base}/{mid}/insights", params={**auth, "metric": "plays"})
+                if ri.status_code < 400:
+                    for m in ri.json().get("data") or []:
+                        vals = m.get("values") or []
+                        if vals:
+                            views = max(views, int(vals[0].get("value") or 0))
+                out[str(mid)] = {
+                    "views": views,
+                    "likes": int(body.get("like_count") or 0),
+                    "comments": int(body.get("comments_count") or 0),
+                }
+        return out
+    except Exception as exc:
+        log.warning("récupération des métriques impossible pour %s : %s", account.name, exc)
+        return out

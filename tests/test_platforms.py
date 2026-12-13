@@ -253,3 +253,26 @@ def test_cli_preview_renders_locally_without_shipping(tmp_path, monkeypatch):
     assert len(mp4s) == 1
     assert not (tmp_path / "data" / "state.db").exists()
 
+
+def test_fetch_metrics_tiktok_and_instagram(tmp_path, monkeypatch):
+    store = Store(tmp_path / "p.db")
+    tt = AccountConfig(name="tt", platform="tiktok")
+    store.save_token("tt", {"access_token": "tok", "refresh_token": "r", "expires_at": 4e9})
+    monkeypatch.setattr(platforms, "_tiktok_post", lambda c, p, d: {
+        "videos": [{"id": "v1", "view_count": 4200, "like_count": 310, "comment_count": 12}]
+    })
+    res_tt = platforms.fetch_metrics(tt, ["v1"], store)
+    assert res_tt == {"v1": {"views": 4200, "likes": 310, "comments": 12}}
+
+    ig = AccountConfig(name="ig", platform="instagram")
+    store.save_token("ig", {"access_token": "tok", "user_id": "99", "expires_at": 4e9})
+
+    def fake_client_get(self, url, **kw):
+        if url.endswith("/insights"):
+            return _resp(200, {"data": [{"values": [{"value": 9500}]}]})
+        return _resp(200, {"like_count": 640, "comments_count": 25})
+
+    monkeypatch.setattr(platforms.httpx.Client, "get", fake_client_get)
+    res_ig = platforms.fetch_metrics(ig, ["ig1"], store)
+    assert res_ig == {"ig1": {"views": 9500, "likes": 640, "comments": 25}}
+

@@ -422,6 +422,58 @@ def test_pending_review_workflow_and_interactive_dashboard(tmp_path, monkeypatch
         assert j2_id in done_ids
 
 
+def test_analytics_sync_endpoints_and_dashboard(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    cfg = tmp_path / "publisher.yaml"
+    cfg.write_text(
+        f"data_dir: {tmp_path / 'pub'}\npoll_seconds: 3600\npublic_base_url: http://testserver\n"
+        "analytics:\n  enabled: true\n  interval_hours: 6\n  lookback_days: 30\n"
+        "accounts:\n"
+        "  - name: yt-main\n    platform: youtube\n    slots: ['12:00']\n    max_per_day: 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VIDEOCAM_PUBLISHER_CONFIG", str(cfg))
+    monkeypatch.setenv("VIDEOCAM_TOKEN", "secret")
+    from videocam.publisher import platforms, server
+
+    auth = {"Authorization": "Bearer secret"}
+    with TestClient(server.app) as client:
+        # Enregistre 2 clips publiés avec scores différents
+        c1 = server.publisher.store.add_clip("a.mp4", {"title": "Top Viral", "score": 92})
+        j1 = server.publisher.store.add_job(c1, "yt-main")
+        server.publisher.store.finish(j1, {"id": "yt_1", "url": "https://youtube.com/shorts/yt_1"}, 1)
+
+        c2 = server.publisher.store.add_clip("b.mp4", {"title": "Moyen", "score": 72})
+        j2 = server.publisher.store.add_job(c2, "yt-main")
+        server.publisher.store.finish(j2, {"id": "yt_2", "url": "https://youtube.com/shorts/yt_2"}, 1)
+
+        monkeypatch.setattr(platforms, "fetch_metrics", lambda acc, rids, store: {
+            "yt_1": {"views": 15000, "likes": 1200, "comments": 85},
+            "yt_2": {"views": 800, "likes": 40, "comments": 3},
+        })
+
+        r_ref = client.post("/api/analytics/refresh", headers=auth)
+        assert r_ref.status_code == 200 and r_ref.json() == {"ok": True, "updated": 2}
+
+        r_an = client.get("/api/analytics", headers=auth)
+        assert r_an.status_code == 200
+        body = r_an.json()
+        assert body["summary"]["tracked"] == 2
+        assert body["summary"]["views"] == 15800
+        assert body["top"][0]["title"] == "Top Viral" and body["top"][0]["views"] == 15000
+        buckets = {b["bucket"]: b for b in body["summary"]["by_score"]}
+        assert buckets["85+"]["avg_views"] == 15000.0
+        assert buckets["<75"]["avg_views"] == 800.0
+
+        # Affichage dans le dashboard
+        client.post("/login", data={"token": "secret", "next": "/dashboard"})
+        dash = client.get("/dashboard").text
+        assert "Performances (Analytics)" in dash
+        assert "Top Viral" in dash and "15000" in dash
+
+
 def _publisher(tmp_path, **extra):
     from videocam.config import PublisherConfig
     from videocam.publisher.server import Publisher

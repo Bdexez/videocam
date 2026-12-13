@@ -335,6 +335,34 @@ class Publisher:
             bypass_cooldown=True,
         )
 
+    def sync_analytics(self, now: float | None = None) -> int:
+        """Récupère et stocke les métriques des clips publiés récemment pour chaque compte actif."""
+        now = now or self.clock()
+        since = now - self.cfg.analytics.lookback_days * 86400
+        jobs = self.store.published_jobs_since(since)
+        by_account: dict[str, list[tuple[int, str]]] = {}
+        for j in jobs:
+            try:
+                res = json.loads(j["result"] or "{}")
+            except ValueError:
+                continue
+            rid = str(res.get("id") or "")
+            if rid:
+                by_account.setdefault(j["account"], []).append((j["id"], rid))
+        updated = 0
+        for acc_name, pairs in by_account.items():
+            account = self.cfg.account(acc_name)
+            if account is None or not account.enabled:
+                continue
+            metrics = platforms.fetch_metrics(account, [rid for _, rid in pairs], self.store)
+            for job_id, rid in pairs:
+                m = metrics.get(rid)
+                if m is not None:
+                    self.store.save_metrics(job_id, views=m["views"], likes=m["likes"],
+                                            comments=m["comments"], fetched_at=now)
+                    updated += 1
+        return updated
+
     def purge_media(self) -> None:
         for clip in self.store.purgeable_clips(time.time() - 86400):
             (self.media_dir / clip["file"]).unlink(missing_ok=True)
@@ -342,13 +370,18 @@ class Publisher:
 
     def loop(self) -> None:
         last_purge = 0.0
+        last_analytics = 0.0
         while not self._stop.is_set():
             try:
                 self.tick()
                 self.maybe_send_daily_summary()
-                if time.time() - last_purge > 3600:
+                now = time.time()
+                if self.cfg.analytics.enabled and now - last_analytics > self.cfg.analytics.interval_hours * 3600:
+                    self.sync_analytics()
+                    last_analytics = now
+                if now - last_purge > 3600:
                     self.purge_media()
-                    last_purge = time.time()
+                    last_purge = now
             except Exception:
                 log.exception("erreur dans la boucle de publication")
             self._stop.wait(self.cfg.poll_seconds)
@@ -584,6 +617,20 @@ def resume_account(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/analytics", dependencies=[Depends(check_token)])
+def analytics(limit: int = Query(20, ge=1, le=200), account: str | None = None,
+              pub: Publisher = Depends(get_publisher)) -> dict:
+    return {
+        "summary": pub.store.analytics_summary(),
+        "top": pub.store.top_performers(limit=limit, account=account),
+    }
+
+
+@app.post("/api/analytics/refresh", dependencies=[Depends(check_token)])
+def refresh_analytics(pub: Publisher = Depends(get_publisher)) -> dict:
+    return {"ok": True, "updated": pub.sync_analytics()}
+
+
 def _fmt_ts(ts: float | None, zone: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, zone).strftime("%d/%m %H:%M") if ts else "—"
 
@@ -755,6 +802,32 @@ async function saveClip(ev, clipId){
   return false;
 }
 </script>"""
+    analytics_summary = pub.store.analytics_summary()
+    top_rows = []
+    for t in pub.store.top_performers(limit=10, account=account or None):
+        link = f'<a href="{esc(t["url"])}" target="_blank">voir</a>' if t.get("url") else ""
+        top_rows.append(
+            f"<tr><td>{esc(t['account'])}</td><td>{t['score']:.0f}</td><td>{esc(t['title'] or '')}</td>"
+            f"<td>{t['views']}</td><td>{t['likes']}</td><td>{t['comments']}</td><td>{link}</td></tr>"
+        )
+    buckets_html = " · ".join(
+        f"Score {esc(b['bucket'])} : {b['avg_views']} vues moy. ({b['clips']} clips)"
+        for b in analytics_summary.get("by_score", [])
+    )
+    analytics_html = (
+        '<div class="top"><h2>Performances (Analytics)</h2>'
+        '<button class="btn" onclick="act(\'/api/analytics/refresh\')">Rafraîchir analytics</button></div>'
+        f"<p>Suivis : {analytics_summary['tracked']} · Vues : {analytics_summary['views']} · "
+        f"Likes : {analytics_summary['likes']} · Commentaires : {analytics_summary['comments']}"
+        + (f"<br><small>{buckets_html}</small>" if buckets_html else "")
+        + "</p>"
+        + (
+            "<table><tr><th>Compte</th><th>Score IA</th><th>Titre</th><th>Vues</th>"
+            "<th>Likes</th><th>Com.</th><th></th></tr>" + "".join(top_rows) + "</table>"
+            if top_rows else ""
+        )
+    )
+
     return (
         f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
         f'<div class="top"><h1>videocam — publication</h1>'
@@ -763,7 +836,8 @@ async function saveClip(ev, clipId){
         "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>À valider</th>"
         "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Actions</th></tr>"
         + "".join(rows) + "</table>"
-        "<h2>Clips &amp; jobs</h2>"
+        + analytics_html
+        + "<h2>Clips &amp; jobs</h2>"
         f'<form class="filters" method="get" action="/dashboard">'
         f'<select name="account">{"".join(acc_opts)}</select>'
         f'<select name="status">{"".join(st_opts)}</select>'

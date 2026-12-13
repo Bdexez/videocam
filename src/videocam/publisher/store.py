@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS accounts_state (
     last_error    TEXT,
     updated_at    REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS metrics (
+    job_id      INTEGER PRIMARY KEY REFERENCES jobs(id),
+    views       INTEGER NOT NULL DEFAULT 0,
+    likes       INTEGER NOT NULL DEFAULT 0,
+    comments    INTEGER NOT NULL DEFAULT 0,
+    fetched_at  REAL NOT NULL
+);
 """
 
 ACTIVE = ("queued", "running")
@@ -356,3 +363,64 @@ class Store:
         if rows and time.time() - rows[0]["created_at"] < 900:
             return rows[0]["account"]
         return None
+
+    # analytics ---------------------------------------------------------------
+    def published_jobs_since(self, since: float, limit: int = 200) -> list[sqlite3.Row]:
+        return self._all(
+            """SELECT id, account, result, published_at FROM jobs
+               WHERE status='done' AND result IS NOT NULL AND COALESCE(published_at, updated_at) >= ?
+               ORDER BY published_at DESC LIMIT ?""",
+            (since, limit),
+        )
+
+    def save_metrics(self, job_id: int, *, views: int, likes: int, comments: int,
+                     fetched_at: float | None = None) -> None:
+        self._exec(
+            """INSERT INTO metrics(job_id, views, likes, comments, fetched_at) VALUES (?,?,?,?,?)
+               ON CONFLICT(job_id) DO UPDATE SET views=excluded.views, likes=excluded.likes,
+                 comments=excluded.comments, fetched_at=excluded.fetched_at""",
+            (job_id, int(views), int(likes), int(comments), fetched_at or time.time()),
+        )
+
+    def top_performers(self, limit: int = 10, account: str | None = None) -> list[dict]:
+        where = "WHERE j.account=?" if account else ""
+        params: tuple = (account, limit) if account else (limit,)
+        rows = self._all(
+            f"""SELECT j.id AS job_id, j.account, j.published_at, j.result,
+                       c.score, json_extract(c.meta, '$.title') AS title,
+                       m.views, m.likes, m.comments, m.fetched_at
+                FROM metrics m
+                JOIN jobs j ON j.id = m.job_id
+                JOIN clips c ON c.id = j.clip_id
+                {where}
+                ORDER BY m.views DESC, m.likes DESC LIMIT ?""",
+            params,
+        )
+        out = []
+        for r in rows:
+            d = dict(r)
+            res = json.loads(d.pop("result") or "{}")
+            d["url"] = res.get("url")
+            out.append(d)
+        return out
+
+    def analytics_summary(self) -> dict:
+        totals = self._all(
+            """SELECT COUNT(*) AS tracked, COALESCE(SUM(views), 0) AS views,
+                      COALESCE(SUM(likes), 0) AS likes, COALESCE(SUM(comments), 0) AS comments
+               FROM metrics"""
+        )[0]
+        buckets = self._all(
+            """SELECT CASE WHEN c.score >= 85 THEN '85+'
+                           WHEN c.score >= 75 THEN '75-84'
+                           ELSE '<75' END AS bucket,
+                      COUNT(*) AS clips,
+                      ROUND(AVG(m.views), 1) AS avg_views,
+                      ROUND(AVG(m.likes), 1) AS avg_likes
+               FROM metrics m
+               JOIN jobs j ON j.id = m.job_id
+               JOIN clips c ON c.id = j.clip_id
+               GROUP BY bucket
+               ORDER BY bucket DESC"""
+        )
+        return {**dict(totals), "by_score": [dict(b) for b in buckets]}
