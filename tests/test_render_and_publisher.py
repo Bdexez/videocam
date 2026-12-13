@@ -407,9 +407,9 @@ def test_pending_review_workflow_and_interactive_dashboard(tmp_path, monkeypatch
 
         # Rejeter puis requeue, ou approuver
         assert client.post(f"/api/jobs/{tt_job_id}/reject").status_code == 200
-        assert client.get(f"/api/jobs?status=rejected").json()[0]["id"] == tt_job_id
+        assert client.get("/api/jobs?status=rejected").json()[0]["id"] == tt_job_id
         assert client.post(f"/api/jobs/{tt_job_id}/retry").status_code == 200
-        assert client.get(f"/api/jobs?status=queued&account=tt-review").json()[0]["id"] == tt_job_id
+        assert client.get("/api/jobs?status=queued&account=tt-review").json()[0]["id"] == tt_job_id
 
         # Deuxième clip -> test approve + publish-now
         r2 = client.post("/api/clips", headers=auth, data={"meta": json.dumps({"title": "Clip 2", "accounts": ["tt-review"]})},

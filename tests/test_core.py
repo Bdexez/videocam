@@ -4,10 +4,18 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from videocam.config import HighlightsConfig, IngestConfig, PlatformSchedule, RenderConfig
+from videocam.highlights import (
+    LLMResponse,
+    LLMUsage,
+    chunk_sentence_lines,
+    clip_budget,
+    format_transcript,
+    parse_clips,
+    refine_clips,
+    select_highlights,
+    sentence_lines,
+)
 from videocam.ingest import plan_sections
-from videocam.highlights import (LLMResponse, LLMUsage, chunk_sentence_lines, clip_budget,
-                                 format_transcript, parse_clips, refine_clips, select_highlights,
-                                 sentence_lines)
 from videocam.models import Clip, Segment, Transcript, VideoMeta, Word
 from videocam.publisher.scheduling import day_slots, due_slot, priority, social_caption, youtube_texts
 from videocam.reframe import Face, Sample, plan_crop
@@ -42,7 +50,7 @@ def test_build_ass_highlights_each_word():
     words = clip_words(make_transcript().words, 1.0, 6.0)
     assert words[0].start >= 0
     ass = build_ass(words, 5.0, RenderConfig(), hook="Tu savais ça ?")
-    dialogues = [l for l in ass.splitlines() if l.startswith("Dialogue: 0")]
+    dialogues = [line for line in ass.splitlines() if line.startswith("Dialogue: 0")]
     assert len(dialogues) == len(words)
     assert "TU SAVAIS ÇA ?" in ass
 
@@ -57,7 +65,7 @@ def test_subtitle_presets_safe_zones_and_watermark():
     cfg = RenderConfig(subtitles=st, watermark_text="@MonCompte", watermark_opacity=0.4)
     ass = build_ass(words, 4.0, cfg, hook="Incroyable")
     # Safe zones : margin_v relevé >= 440 et margin_r >= 150
-    sub_style = next(l for l in ass.splitlines() if l.startswith("Style: Sub,"))
+    sub_style = next(line for line in ass.splitlines() if line.startswith("Style: Sub,"))
     cols = sub_style.split(",")
     assert int(cols[20]) >= 150 and int(cols[21]) >= 440
     assert "Style: Watermark," in ass and "@MonCompte" in ass
