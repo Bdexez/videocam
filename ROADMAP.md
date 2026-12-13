@@ -35,5 +35,5 @@ Légende : [x] fait · [ ] à faire
 
 ## 5. Exploitation
 - [x] contre-pression : le worker ralentit quand la file du VPS dépasse N jours
-- [ ] `videocam status` depuis le PC, service systemd du worker, `.env.example`
-- [ ] README à jour
+- [x] `videocam status` depuis le PC, service systemd du worker, `.env.example`
+- [x] README à jour

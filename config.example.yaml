@@ -1,40 +1,55 @@
 # Config du worker (ton PC). Copie en config.yaml.
-# Secrets dans l'environnement : ANTHROPIC_API_KEY, VIDEOCAM_TOKEN
+# Secrets dans l'environnement (.env) : ANTHROPIC_API_KEY, VIDEOCAM_TOKEN
 
 workdir: ./data
 
 sources:
   channels:
     - url: https://www.youtube.com/@NomDeLaChaine
-      lang: fr            # optionnel : évite la détection de langue
+      lang: fr                    # optionnel : évite la détection de langue
+      # max_clips: 6              # surcharge highlights.max_clips pour cette chaîne
+      # extra_instructions: "privilégie les punchlines"
+      # accounts: [yt-main, tiktok-fr]   # comptes cibles sur le VPS (défaut : shipper.accounts)
+    # - url: https://www.youtube.com/playlist?list=...   # une playlist marche aussi
+  local_dirs: []                  # dossiers surveillés (tes propres vidéos), ex. :
+  #  - path: /home/moi/Videos/a-decouper
+  #    lang: fr
   poll_minutes: 30
   max_videos_per_poll: 3
   min_duration_s: 300
   max_age_days: 7
+  max_attempts: 3                 # nouvelles tentatives sur une vidéo en échec
 
 ingest:
   max_height: 1080
   prefer_avc: true
-  cookies_file: null      # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
+  cookies_file: null              # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
   keep_media: false
+  download_mode: auto             # auto | sections (seuls les passages retenus) | full
+  sections_max_ratio: 0.35
 
 transcribe:
   model: large-v3-turbo
-  device: auto            # cuda si GPU NVIDIA détecté
+  device: auto                    # cuda si GPU NVIDIA détecté
   batch_size: 16
 
 highlights:
   model: claude-sonnet-5-5
-  max_clips: 5
+  effort: high                    # low | medium | high | xhigh | max
+  fallbacks: true                 # repli côté serveur sur un autre modèle si la requête est refusée
+  max_clips: 8                    # plafond par vidéo
+  minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
   min_score: 70
   min_duration: 20
   max_duration: 60
-  extra_instructions: ""  # ta ligne éditoriale, ex. « privilégie l'humour et les punchlines »
+  extra_instructions: ""          # ta ligne éditoriale, ex. « privilégie l'humour et les punchlines »
 
 render:
-  layout: auto            # auto = suivi de visage, sinon fond flouté
-  encoder: auto           # nvenc si dispo, sinon x264
+  layout: auto                    # auto (visage / split 2 personnes / flou) | crop | split | blur
+  allow_split: true
+  encoder: auto                   # nvenc si dispo, sinon x264
   quality: 20
+  workers: 2                      # clips rendus en parallèle
   hook_overlay: true
   subtitles:
     font: Montserrat
@@ -45,4 +60,5 @@ render:
 
 shipper:
   vps_url: https://clips.mondomaine.fr
-  platforms: [youtube, tiktok, instagram]
+  accounts: []                    # vide = tous les comptes actifs du VPS ; sinon noms ou plateformes
+  max_backlog_days: 4             # pause de la production quand tous les comptes ont 4 jours de stock

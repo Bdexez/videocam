@@ -1,31 +1,41 @@
 # Config du publisher (VPS). Copie en publisher.yaml.
-# Secrets dans l'environnement :
-#   VIDEOCAM_TOKEN                                         (jeton partagé avec le PC)
-#   YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN
-#   TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET
-#   INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET
+# Secrets dans l'environnement (.env, voir .env.example) :
+#   VIDEOCAM_TOKEN, YOUTUBE_CLIENT_ID/SECRET, TIKTOK_CLIENT_KEY/SECRET, INSTAGRAM_APP_ID/SECRET
+# Chaque compte se connecte en ouvrant : https://<vps>/oauth/<nom du compte>/start?key=<VIDEOCAM_TOKEN>
 
 data_dir: ./publisher-data
 public_base_url: https://clips.mondomaine.fr   # HTTPS obligatoire (Instagram télécharge les vidéos ici)
 timezone: Europe/Paris
-poll_seconds: 60
+poll_seconds: 30
 max_attempts: 5
 credit_source: true
+freshness_half_life_hours: 48     # un clip de 48 h compte moitié moins qu'un clip neuf de même score
+one_account_per_platform: true    # un clip ne part que sur un compte par plateforme (pas de doublons)
 
-youtube:
-  enabled: true
-  privacy: public
-  slots: ["12:30", "18:00", "21:00"]
-  max_per_day: 3
+accounts:
+  - name: yt-main
+    platform: youtube
+    privacy: public
+    window: ["10:00", "23:00"]    # créneaux répartis automatiquement dans cette plage
+    max_per_day: 4
+    min_gap_minutes: 90
 
-tiktok:
-  enabled: true
-  privacy_level: SELF_ONLY    # seul niveau accepté tant que l'app n'a pas passé l'audit TikTok
-  slots: ["12:00", "19:00", "22:00"]
-  max_per_day: 3
+  - name: tiktok-main
+    platform: tiktok
+    privacy_level: SELF_ONLY      # seul niveau accepté tant que l'app n'a pas passé l'audit TikTok
+    slots: ["08:00", "12:00", "17:00", "19:30", "22:00"]   # ou des créneaux explicites
+    max_per_day: 5
 
-instagram:
-  enabled: true
-  api_version: v25.0
-  slots: ["13:00", "18:30", "21:30"]
-  max_per_day: 3
+  - name: insta-main
+    platform: instagram
+    window: ["09:00", "22:30"]
+    max_per_day: 4
+    caption_suffix: "Suis le compte pour la suite 👉"
+
+  # Un deuxième compte TikTok en anglais : il ne reçoit que les clips en anglais.
+  # - name: tiktok-en
+  #   platform: tiktok
+  #   languages: [en]
+  #   timezone: America/New_York
+  #   window: ["11:00", "23:00"]
+  #   max_per_day: 3

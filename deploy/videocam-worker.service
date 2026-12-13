@@ -1,0 +1,17 @@
+# ~/.config/systemd/user/videocam-worker.service  (service utilisateur sur le PC)
+#   systemctl --user daemon-reload && systemctl --user enable --now videocam-worker
+#   loginctl enable-linger $USER   # pour qu'il tourne même sans session ouverte
+[Unit]
+Description=videocam worker (veille des sources, clips, envoi au VPS)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/delivery/videocam
+EnvironmentFile=%h/delivery/videocam/.env
+ExecStart=%h/delivery/videocam/.venv/bin/videocam run --config config.yaml
+Restart=always
+RestartSec=30
+Nice=5
+
+[Install]
+WantedBy=default.target

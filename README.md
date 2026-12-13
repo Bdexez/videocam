@@ -1,82 +1,147 @@
 # videocam
 
-Pipeline automatique : surveille des chaînes YouTube, repère les meilleurs moments de chaque
-nouvelle vidéo, en fait des shorts verticaux sous-titrés et les publie sur **YouTube Shorts**,
-**TikTok** et **Instagram Reels** à des créneaux planifiés.
+Pipeline automatique : surveille des chaînes YouTube (ou un dossier de tes propres vidéos), repère les
+meilleurs moments de chaque nouvelle vidéo, en fait des shorts verticaux sous-titrés et les publie sur
+**YouTube Shorts**, **TikTok** et **Instagram Reels**, sur autant de comptes que tu veux, sans intervention.
 
 ```
-PC (GPU)                                                     VPS (HTTPS)
-┌───────────────────────────────────────────────────┐        ┌──────────────────────────────┐
-│ yt-dlp : métadonnées + heatmap + audio seul       │        │ FastAPI /api/clips           │
-│ faster-whisper : transcription mot à mot (GPU)    │        │ file SQLite + créneaux       │
-│ API Claude : sélection des moments forts (JSON)   │  HTTP  │ YouTube Data API v3          │
-│ yt-dlp : vidéo complète si ≥ 1 clip retenu        │ ─────▶ │ TikTok Content Posting API   │
-│ OpenCV YuNet : suivi du visage -> recadrage 9:16  │ Bearer │ Instagram API (Reels)        │
-│ ffmpeg : découpe + sous-titres + NVENC, 1 passe   │        │ /media servi pour Instagram  │
-└───────────────────────────────────────────────────┘        └──────────────────────────────┘
+PC (GPU) — videocam run                                    VPS (HTTPS) — videocam publisher
+┌──────────────────────────────────────────────────┐       ┌───────────────────────────────────────┐
+│ sources : chaînes / playlists / dossier local    │       │ /api/clips  réception idempotente     │
+│ yt-dlp : métadonnées + heatmap + audio seul      │       │ routage vers les comptes (langue,     │
+│ faster-whisper : mots horodatés (GPU)            │       │   charge, 1 compte par plateforme)    │
+│ Claude : moments forts, titres, hooks (JSON)     │ HTTP  │ file à la demande : à chaque créneau, │
+│ yt-dlp : seulement les passages retenus          │ ────▶ │   le meilleur clip (score × fraîcheur)│
+│ YuNet : suivi de visage / split 2 intervenants   │Bearer │ YouTube · TikTok · Instagram (OAuth)  │
+│ ffmpeg : 1 passe, sous-titres, NVENC, parallèle  │ ◀──── │ pauses de compte (quota, jeton...)    │
+│ contre-pression selon le stock du VPS            │status │ /dashboard, /api/status               │
+└──────────────────────────────────────────────────┘       └───────────────────────────────────────┘
 ```
 
-Pourquoi c'est rapide :
-- l'audio seul est téléchargé d'abord : une vidéo sans moment intéressant ne coûte jamais le téléchargement vidéo ;
-- la heatmap « moments les plus revus » de YouTube est donnée à l'IA comme signal d'intérêt ;
-- Whisper `large-v3-turbo` en float16 et par lots sur GPU (CTranslate2) ;
-- préférence H.264 au téléchargement (décodage bien plus léger que l'AV1) ;
-- un seul passage ffmpeg par clip : découpe précise, recadrage, sous-titres ASS, normalisation -14 LUFS, encodage NVENC ;
-- détection de visage sur ~3 images/s seulement, avec un recadrage « par plans » (pas de tremblement).
+## Ce qui le rend rapide
+
+- l'audio seul est téléchargé d'abord : une vidéo sans moment intéressant ne coûte jamais la vidéo ;
+- ensuite **seuls les passages retenus** sont téléchargés (± 2 s), au lieu de toute la vidéo : pour un
+  podcast de 2 h dont on tire 6 clips, ~7 min au lieu de 2 h. Le découpage est exact à l'image près ;
+- Whisper `large-v3-turbo` en float16 et par lots sur GPU, transcription mise en cache ;
+- détection de visage sur ~3 images/s via un flux ffmpeg (décodage multi-thread) ;
+- un seul passage ffmpeg par clip (découpe, recadrage, sous-titres ASS, -14 LUFS, NVENC) et
+  plusieurs clips rendus en parallèle (`render.workers`).
+
+## Ce qui le rend pertinent
+
+- Claude reçoit la transcription **phrase par phrase** avec les horodatages et la heatmap « moments les
+  plus revus » de YouTube : les bornes tombent sur de vraies phrases, recalées ensuite sur les mots ;
+- nombre de clips proportionnel à la durée (`minutes_per_clip`), filtrés par score (`min_score`) ;
+- ligne éditoriale globale et par source (`extra_instructions`) ;
+- mise en page automatique : suivi du visage, **split haut/bas** quand deux personnes se font face
+  (format podcast), sinon vidéo entière sur fond flouté ;
+- côté VPS, le meilleur clip disponible part à chaque créneau, et les clips trop vieux expirent.
 
 ## Installation du worker (PC)
 
-Prérequis : Python 3.11+, ffmpeg dans le PATH, Deno ou Node (yt-dlp en a besoin pour les
-challenges JavaScript de YouTube), pilote NVIDIA + CUDA 12 / cuDNN 9 pour la transcription GPU,
-et la police Montserrat installée.
+Prérequis : Python 3.11+, ffmpeg dans le PATH, Deno ou Node (yt-dlp en a besoin pour les challenges
+JavaScript de YouTube), pilote NVIDIA + CUDA 12 / cuDNN 9 pour la transcription GPU, police Montserrat.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate      # Windows : .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate
 pip install -e ".[worker]"
-cp config.example.yaml config.yaml                     # puis ajoute tes chaînes
-export ANTHROPIC_API_KEY=...  VIDEOCAM_TOKEN=...       # même jeton que sur le VPS
-videocam doctor                                        # vérifie ffmpeg, GPU, NVENC, clés
-videocam process "https://www.youtube.com/watch?v=..." # test sur une vidéo
-videocam run                                           # mode automatique
+cp config.example.yaml config.yaml          # ajoute tes chaînes / dossiers
+cp .env.example .env                        # ANTHROPIC_API_KEY, VIDEOCAM_TOKEN
+set -a; source .env; set +a
+videocam doctor                             # ffmpeg, GPU, NVENC, clés, VPS joignable
+videocam process "https://www.youtube.com/watch?v=..."   # test (URL ou fichier local)
+videocam run                                # mode automatique
 ```
 
-Les clips sortent dans `data/clips/`, l'état est dans `data/state.db`.
-Si YouTube répond « Sign in to confirm you're not a bot », exporte tes cookies dans
-`cookies.txt` et renseigne `ingest.cookies_file`.
+Pour qu'il tourne en permanence : `deploy/videocam-worker.service` (service systemd utilisateur).
+Si YouTube répond « Sign in to confirm you're not a bot », exporte tes cookies dans `cookies.txt`
+et renseigne `ingest.cookies_file`.
 
 ## Installation du publisher (VPS)
 
 ```bash
 pip install -e ".[publisher]"
-cp publisher.example.yaml publisher.yaml
-# .env : VIDEOCAM_TOKEN, YOUTUBE_*, TIKTOK_*, INSTAGRAM_*
+cp publisher.example.yaml publisher.yaml    # déclare tes comptes
+cp .env.example .env                        # VIDEOCAM_TOKEN + identifiants des apps
 videocam publisher --host 127.0.0.1 --port 8080
 ```
 
-Mets-le derrière un reverse proxy HTTPS (`deploy/Caddyfile`) et en service
-(`deploy/videocam-publisher.service`). `GET /api/jobs` donne l'état de la file.
+Derrière un reverse proxy HTTPS (`deploy/Caddyfile`) et en service (`deploy/videocam-publisher.service`).
 
-### Connexion des comptes
+## Connexion des comptes existants
 
-| Plateforme | Ce qu'il faut | Connexion |
+1. Crée une app développeur par plateforme (une seule app suffit pour tous tes comptes) :
+
+| Plateforme | App à créer | Redirect URI |
 |---|---|---|
-| YouTube | Projet Google Cloud, API YouTube Data v3, client OAuth « bureau » | `pip install -e ".[auth]"` puis `videocam auth-youtube client_secret.json` sur le PC, et copie des 3 valeurs dans le `.env` du VPS |
-| TikTok | App TikTok for Developers, produit Content Posting API (Direct Post), redirect URI `https://<vps>/oauth/tiktok/callback` | ouvrir `https://<vps>/oauth/tiktok/start?key=<VIDEOCAM_TOKEN>` |
-| Instagram | Compte professionnel (Créateur ou Entreprise), app Meta avec « Instagram API with Instagram Login », redirect URI `https://<vps>/oauth/instagram/callback` | ouvrir `https://<vps>/oauth/instagram/start?key=<VIDEOCAM_TOKEN>` |
+| YouTube | Projet Google Cloud, API YouTube Data v3 activée, client OAuth **« Application Web »** | `https://<vps>/oauth/youtube/callback` |
+| TikTok | App TikTok for Developers, produit Content Posting API (Direct Post) | `https://<vps>/oauth/tiktok/callback` |
+| Instagram | App Meta avec « Instagram API with Instagram Login » ; comptes pro (Créateur ou Entreprise) | `https://<vps>/oauth/instagram/callback` |
+
+2. Mets les identifiants dans le `.env` du VPS et déclare chaque compte dans `publisher.yaml` (`accounts`).
+3. Pour chaque compte, ouvre `https://<vps>/oauth/<nom du compte>/start?key=<VIDEOCAM_TOKEN>` dans un
+   navigateur où tu es connecté au bon compte, et accepte. Le jeton est stocké sur le VPS et renouvelé
+   automatiquement. Le tableau de bord `https://<vps>/dashboard?key=<VIDEOCAM_TOKEN>` affiche un lien
+   « connecter » pour chaque compte qui ne l'est pas encore.
+
+`videocam status` (depuis le PC) ou le tableau de bord montrent ensuite, par compte : connexion, stock
+en file, publications, échecs, prochain créneau et dernière erreur.
+
+## Maximiser le nombre de publications
+
+Débit maximal par jour = somme des `max_per_day` de tes comptes. Pour l'augmenter :
+
+- **ajoute des comptes** (`accounts`), par exemple un par langue (`languages: [en]`) ou par thème
+  (`accounts:` côté source pour router une chaîne vers un compte) ;
+- **ajoute des sources** : plus de chaînes, des playlists, ou ton dossier de vidéos (`local_dirs`) ;
+- règle `max_per_day`, `window` / `slots` et `min_gap_minutes` par compte ;
+- la contre-pression (`shipper.max_backlog_days`) évite de produire pour rien : le PC met la production
+  en pause quand **tous** les comptes actifs ont assez de stock, et reprend dès qu'un compte en manque.
+
+`one_account_per_platform: true` (par défaut) envoie chaque clip sur un seul compte par plateforme : les
+plateformes pénalisent le même contenu republié sur plusieurs comptes.
+
+## Ce que le système gère seul
+
+- quota YouTube épuisé, plafond Instagram atteint, anti-spam TikTok, jeton expiré : le **compte** est mis
+  en pause (jusqu'à la réinitialisation du quota, par exemple) et ses clips restent en file ;
+- contenu refusé par une plateforme : le job est abandonné pour ce compte seulement ;
+- erreur réseau : nouvel essai avec délai croissant, sans bloquer les autres comptes ;
+- vidéo source en échec : nouvelle tentative au tour suivant (`sources.max_attempts`) ;
+- renvoi d'un clip déjà reçu (coupure réseau) : ignoré grâce à `clip_key`.
 
 ## Limites des plateformes à connaître
 
 - **TikTok** : tant que l'app n'a pas passé l'audit TikTok, toutes les publications sont privées
   (`SELF_ONLY`), au maximum 5 comptes par 24 h, et ces comptes doivent être en privé. L'audit vérifie
-  l'usage prévu et l'expérience de publication, qui demande notamment le consentement explicite de l'utilisateur avant chaque envoi.
-- **YouTube** : les vidéos envoyées par un projet Google Cloud non vérifié (créé après juillet 2020) restent privées
-  jusqu'à un audit de conformité. Le quota d'upload par défaut est limité par jour.
-- **Instagram** : 50 publications par compte sur 24 h glissantes via l'API ; vidéo SDR, débit ≤ 25 Mbps.
-- **Contenu réutilisé** : YouTube démonétise les chaînes dont les vidéos reprennent le contenu d'autrui sans apport
-  original significatif, même avec l'autorisation du créateur ; TikTok et Instagram réduisent la portée du contenu non original.
-- **Droits** : publier des extraits de vidéos dont tu n'as pas les droits t'expose aux réclamations Content ID,
-  aux retraits pour atteinte au droit d'auteur et à la suppression des comptes. Pour des sources sûres, utilise des
-  créateurs qui ont un programme de clipping ou qui t'ont donné une autorisation écrite.
+  l'usage prévu et l'expérience de publication, qui demande notamment le consentement explicite de
+  l'utilisateur avant chaque envoi.
+- **YouTube** : les vidéos envoyées par un projet Google Cloud non vérifié (créé après juillet 2020)
+  restent privées jusqu'à un audit de conformité. Le quota d'API par défaut ne permet que quelques uploads
+  par jour : demande une extension de quota à Google si tu vises plus.
+- **Instagram** : nombre de publications via l'API limité sur 24 h glissantes (vérifié avant chaque envoi) ;
+  vidéo SDR, débit ≤ 25 Mbps.
+- **Contenu réutilisé** : YouTube démonétise les chaînes dont les vidéos reprennent le contenu d'autrui sans
+  apport original significatif, même avec l'autorisation du créateur ; TikTok et Instagram réduisent la
+  portée du contenu non original.
+- **Droits** : publier des extraits de vidéos dont tu n'as pas les droits t'expose aux réclamations
+  Content ID, aux retraits pour atteinte au droit d'auteur et à la suppression des comptes. Pour des sources
+  sûres, utilise tes propres vidéos (`local_dirs`), ou des créateurs qui ont un programme de clipping ou qui
+  t'ont donné une autorisation écrite.
+
+## API du publisher
+
+| Méthode | Chemin | Rôle |
+|---|---|---|
+| POST | `/api/clips` | réception d'un clip (multipart `file` + `meta`) |
+| GET | `/api/status` | comptes, files, créneaux, stock minimal (`backlog_days`) |
+| GET | `/api/jobs?status=&account=` | historique et file |
+| POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job en échec · retirer un job de la file |
+| POST | `/api/accounts/{nom}/resume` | lever la pause d'un compte |
+| GET | `/dashboard?key=…` | tableau de bord HTML |
+
+Toutes les routes `/api` demandent `Authorization: Bearer <VIDEOCAM_TOKEN>`.
 
 ## Tests
 
@@ -89,14 +154,14 @@ pytest
 
 ```
 src/videocam/
-  config.py        configuration YAML + secrets par variables d'environnement
-  ingest.py        yt-dlp : chaînes, métadonnées, heatmap, audio, vidéo
+  config.py        configuration YAML (worker, publisher, comptes) + secrets par variables d'environnement
+  ingest.py        yt-dlp : chaînes, métadonnées, heatmap, audio, sections ; sources locales
   transcribe.py    faster-whisper, mots horodatés, cache JSON
-  highlights.py    API Claude (sortie JSON structurée) + recalage sur les phrases
-  reframe.py       suivi de visage YuNet + plan de recadrage
+  highlights.py    API Claude (sortie JSON structurée, streaming) + recalage sur les phrases
+  reframe.py       suivi de visage YuNet via ffmpeg, plan de recadrage, split 2 intervenants
   subtitles.py     sous-titres ASS « mot actif » + accroche
   render.py        rendu ffmpeg une passe, NVENC/x264
-  pipeline.py      orchestration et boucle automatique
-  shipper.py       envoi des clips au VPS
-  publisher/       service VPS : réception, planification, publication, OAuth
+  pipeline.py      orchestration, rendu parallèle, contre-pression, boucle automatique
+  shipper.py       envoi des clips au VPS, état du VPS
+  publisher/       service VPS : réception, routage, file à la demande, publication, OAuth, tableau de bord
 ```
