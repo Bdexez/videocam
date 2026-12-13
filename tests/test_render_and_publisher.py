@@ -62,6 +62,29 @@ def test_render_vertical_clip(source_video, tmp_path, monkeypatch, layout):
 
 
 @needs_ffmpeg
+def test_render_dynamic_crop_split_clip(source_video, tmp_path, monkeypatch):
+    from videocam import reframe, render
+
+    solo = reframe.Face(640, 300, 110, 130, activity=0.03)
+    a, b = reframe.Face(240, 300, 95, 115, activity=0.02), reframe.Face(1040, 310, 90, 110, activity=0.03)
+    monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
+    monkeypatch.setattr(render, "track_faces", lambda v, s, e, m, f, src_size=None: [
+        reframe.Sample(i / f, solo.cx if i < 9 else a.cx, [solo] if i < 9 else [a, b])
+        for i in range(int((e - s) * f))
+    ])
+    clip = Clip(2.0, 8.0, "Dyn", "Plan dynamique", "", [], 90, "")
+    out = tmp_path / "dynamic.mp4"
+    plan = render.render_clip(source_video, clip, [], out, RenderConfig(layout="auto", encoder="x264"),
+                              tmp_path / "work", tmp_path / "models")
+    assert plan.layout == "dynamic"
+    assert [s.layout for s in plan.segments] == ["crop", "split"]
+    info = _probe(out)
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == (1080, 1920)
+    assert abs(float(info["format"]["duration"]) - 6.0) < 0.25
+
+
+@needs_ffmpeg
 def test_iter_frames_samples_at_requested_rate(source_video):
     from videocam.reframe import iter_frames
 

@@ -112,7 +112,7 @@ def hdr_to_sdr_filter(info: VideoInfo) -> str:
 
 
 def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None,
-                 hdr_filter: str = "") -> str:
+                 hdr_filter: str = "", seg_cmds: dict[int, str] | None = None) -> str:
     W, H, fps = cfg.width, cfg.height, cfg.fps
     prefix = f"[0:v]{hdr_filter}[src];" if hdr_filter else ""
     vin = "[src]" if hdr_filter else "[0:v]"
@@ -128,6 +128,33 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
                  f"[s0]crop={w1}:{h1}:{x1}:{y1},scale={W}:{half}:flags=lanczos,setsar=1[top];"
                  f"[s1]crop={w2}:{h2}:{x2}:{y2},scale={W}:{H - half}:flags=lanczos,setsar=1[bot];"
                  f"[top][bot]vstack=inputs=2,setsar=1")
+    elif plan.layout == "dynamic" and plan.segments:
+        n = len(plan.segments)
+        half = H // 2
+        seg_cmds = seg_cmds or {}
+        splits = "".join(f"[d{i}]" for i in range(n))
+        parts = [f"{vin}split={n}{splits}"]
+        concat_in = []
+        for i, seg in enumerate(plan.segments):
+            trim = f"trim=start={seg.start:.3f}" + (f":end={seg.end:.3f}" if seg.end is not None else "")
+            if seg.layout == "split":
+                (x1, y1, w1, h1), (x2, y2, w2, h2) = seg.regions
+                parts.append(
+                    f"[d{i}]{trim},setpts=PTS-STARTPTS,split=2[ds{i}a][ds{i}b];"
+                    f"[ds{i}a]crop={w1}:{h1}:{x1}:{y1},scale={W}:{half}:flags=lanczos,setsar=1[dt{i}];"
+                    f"[ds{i}b]crop={w2}:{h2}:{x2}:{y2},scale={W}:{H - half}:flags=lanczos,setsar=1[db{i}];"
+                    f"[dt{i}][db{i}]vstack=inputs=2,setsar=1[seg{i}]"
+                )
+            else:
+                x0 = seg.keyframes[0][1] if seg.keyframes else 0
+                sc = f"sendcmd=f={seg_cmds[i]}," if i in seg_cmds else ""
+                parts.append(
+                    f"[d{i}]{trim},setpts=PTS-STARTPTS,{sc}"
+                    f"crop@cam{i}=w={plan.crop_w}:h={plan.crop_h}:x={x0}:y=0,"
+                    f"scale={W}:{H}:flags=lanczos,setsar=1[seg{i}]"
+                )
+            concat_in.append(f"[seg{i}]")
+        chain = ";".join(parts) + f";{''.join(concat_in)}concat=n={n}:v=1:a=0,setsar=1"
     elif plan.layout == "fit":
         chain = (f"{vin}scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1")
@@ -163,18 +190,29 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
 
     stem = out.stem
     ass_name, cmd_name = f"{stem}.ass", None
+    seg_cmds: dict[int, str] = {}
+    tmp_files: list[str] = [ass_name]
     (work_dir / ass_name).write_text(
         build_ass(clip_words(words, clip.start, clip.end), duration, cfg, clip.hook,
                   center=plan.layout == "split"), encoding="utf-8")
     if plan.layout == "crop" and len(plan.keyframes) > 1:
         cmd_name = f"{stem}.cmd"
+        tmp_files.append(cmd_name)
         (work_dir / cmd_name).write_text(
             "".join(f"{t:.3f} crop@cam x {x};\n" for t, x in plan.keyframes[1:]), encoding="utf-8")
+    elif plan.layout == "dynamic":
+        for i, seg in enumerate(plan.segments):
+            if seg.layout == "crop" and len(seg.keyframes) > 1:
+                cname = f"{stem}.seg{i}.cmd"
+                seg_cmds[i] = cname
+                tmp_files.append(cname)
+                (work_dir / cname).write_text(
+                    "".join(f"{t:.3f} crop@cam{i} x {x};\n" for t, x in seg.keyframes[1:]), encoding="utf-8")
 
     encoder = detect_encoder(cfg.encoder)
     tmp_out = work_dir / f"{stem}.tmp.mp4"
     hdr_flt = hdr_to_sdr_filter(info)
-    vfilter = video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt)
+    vfilter = video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt, seg_cmds=seg_cmds)
     filter_complex = vfilter
     maps = ["-map", "[v]"]
     audio_args: list[str] = []
@@ -198,9 +236,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
         shutil.move(tmp_out, out)
     finally:
-        for name in (ass_name, cmd_name):
-            if name:
-                (work_dir / name).unlink(missing_ok=True)
+        for name in tmp_files:
+            (work_dir / name).unlink(missing_ok=True)
         tmp_out.unlink(missing_ok=True)
     log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s)", out.name, plan.layout, duration,
              plan.face_ratio * 100, encoder, ", HDR->SDR" if info.is_hdr else "",

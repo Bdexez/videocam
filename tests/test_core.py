@@ -166,6 +166,44 @@ def test_plan_crop_falls_back_to_blur_without_faces():
     assert plan.layout == "blur"
 
 
+def test_select_active_speaker_follows_speaking_face():
+    # Visage gauche plus grand (faces[0]), mais c'est le visage droit qui parle (activity élevée) puis inversion.
+    samples = []
+    for i in range(30):
+        t = i / 3.0
+        if i < 15:
+            left = Face(400, 400, 180, 220, activity=0.002)
+            right = Face(1400, 400, 140, 180, activity=0.05)
+        else:
+            left = Face(400, 400, 180, 220, activity=0.06)
+            right = Face(1400, 400, 140, 180, activity=0.001)
+        samples.append(Sample(t, left.cx, [left, right]))
+    plan = plan_crop(samples, 1920, 1080, allow_split=False)
+    assert plan.layout == "crop"
+    assert len(plan.keyframes) == 2
+    assert plan.keyframes[0][1] > 900          # commence cadré sur l'interlocuteur droit qui parle
+    assert plan.keyframes[1][1] < 400          # bascule sur l'interlocuteur gauche quand il parle
+
+
+def test_plan_crop_dynamic_transitions_between_crop_and_split():
+    solo = Face(600, 400, 160, 200, activity=0.03)
+    a, b = Face(420, 400, 160, 200, activity=0.02), Face(1480, 420, 150, 190, activity=0.03)
+    samples = []
+    for i in range(33):  # 11 s à 3 fps
+        t = i / 3.0
+        if i < 12:       # 0..4s : 1 personne
+            samples.append(Sample(t, solo.cx, [solo]))
+        elif i < 24:     # 4..8s : 2 personnes éloignées
+            samples.append(Sample(t, a.cx, [a, b]))
+        else:            # 8..11s : retour à 1 personne
+            samples.append(Sample(t, solo.cx, [solo]))
+    plan = plan_crop(samples, 1920, 1080, layout="auto", allow_split=True)
+    assert plan.layout == "dynamic"
+    assert [s.layout for s in plan.segments] == ["crop", "split", "crop"]
+    assert plan.segments[0].start == 0.0 and plan.segments[-1].end is None
+    assert len(plan.segments[1].regions) == 2
+
+
 # ------------------------------------------------------------------ planification
 
 TZ = ZoneInfo("Europe/Paris")
