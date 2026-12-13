@@ -89,3 +89,54 @@ def test_publisher_check_reports_missing_app_and_connection(tmp_path, monkeypatc
     monkeypatch.setenv("YOUTUBE_CLIENT_SECRET", "secret")
     res = pub.check(pub.cfg.accounts[0])
     assert not res["ok"] and res["connect"] == "https://vps.example/oauth/yt/start?key=<VIDEOCAM_TOKEN>"
+
+
+def test_setup_wizard_writes_configs(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from videocam.cli import app
+    from videocam.config import load_publisher_config, load_worker_config
+
+    shutil.copy(Path(__file__).parent.parent / "config.example.yaml", tmp_path / "config.example.yaml")
+    answers = "\n".join([
+        "https://clips.test",                       # URL du VPS
+        "youtube,tiktok",                           # plateformes
+        "sk-test",                                  # clé Anthropic
+        "yt-id", "yt-secret", "", "",               # app YouTube, TikTok plus tard
+        "https://www.youtube.com/@a, https://www.youtube.com/@b",
+        "fr", "", "humour",                         # langue, dossier local, ligne éditoriale
+        "Europe/Paris",
+        "2", "yt-fr", "3", "fr", "yt-en", "2", "en",  # deux comptes YouTube
+        "1", "tt-main", "5",                        # un compte TikTok
+    ]) + "\n"
+    res = CliRunner().invoke(app, ["setup", "--root", str(tmp_path)], input=answers)
+    assert res.exit_code == 0, res.output
+    env = (tmp_path / ".env").read_text()
+    assert "ANTHROPIC_API_KEY=sk-test" in env and "YOUTUBE_CLIENT_ID=yt-id" in env and "TIKTOK" not in env
+    assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
+    w = load_worker_config(tmp_path / "config.yaml")
+    assert [c.url for c in w.sources.channels] == ["https://www.youtube.com/@a", "https://www.youtube.com/@b"]
+    assert w.shipper.vps_url == "https://clips.test" and w.highlights.extra_instructions == "humour"
+    p = load_publisher_config(tmp_path / "publisher.yaml")
+    assert [(a.name, a.languages) for a in p.accounts] == [("yt-fr", ["fr"]), ("yt-en", ["en"]), ("tt-main", None)]
+    assert "https://clips.test/oauth/yt-en/start?key=" in res.output
+    assert "https://clips.test/oauth/tiktok/callback" in res.output
+
+
+def test_cli_loads_dotenv_without_overriding(tmp_path, monkeypatch):
+    import os
+
+    from typer.testing import CliRunner
+
+    from videocam.cli import app
+
+    (tmp_path / ".env").write_text('export FOO_TEST_A="from-file"\nFOO_TEST_B=file # commentaire\n')
+    monkeypatch.setenv("FOO_TEST_B", "from-env")
+    monkeypatch.delenv("FOO_TEST_A", raising=False)
+    res = CliRunner().invoke(app, ["--env-file", str(tmp_path / ".env"), "doctor", "--config", str(tmp_path / "none.yaml")])
+    assert res.exit_code == 0, res.output
+    assert os.environ["FOO_TEST_A"] == "from-file" and os.environ["FOO_TEST_B"] == "from-env"
+    monkeypatch.delenv("FOO_TEST_A")

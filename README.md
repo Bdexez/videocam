@@ -40,15 +40,15 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
 
 ## Installation du worker (PC)
 
+Le `.env` du dossier courant est chargé automatiquement par la commande `videocam`.
+
 Prérequis : Python 3.11+, ffmpeg dans le PATH, Deno ou Node (yt-dlp en a besoin pour les challenges
 JavaScript de YouTube), pilote NVIDIA + CUDA 12 / cuDNN 9 pour la transcription GPU, police Montserrat.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[worker]"
-cp config.example.yaml config.yaml          # ajoute tes chaînes / dossiers
-cp .env.example .env                        # ANTHROPIC_API_KEY, VIDEOCAM_TOKEN
-set -a; source .env; set +a
+videocam setup                              # assistant : .env, config.yaml, publisher.yaml, liens
 videocam doctor                             # ffmpeg, GPU, NVENC, clés, VPS joignable
 videocam process "https://www.youtube.com/watch?v=..."   # test (URL ou fichier local)
 videocam run                                # mode automatique
@@ -60,14 +60,16 @@ et renseigne `ingest.cookies_file`.
 
 ## Installation du publisher (VPS)
 
+Copie le dépôt (avec le `.env` et le `publisher.yaml` produits par `videocam setup`) sur un VPS
+Debian/Ubuntu dont le domaine pointe vers son IP, puis :
+
 ```bash
-pip install -e ".[publisher]"
-cp publisher.example.yaml publisher.yaml    # déclare tes comptes
-cp .env.example .env                        # VIDEOCAM_TOKEN + identifiants des apps
-videocam publisher --host 127.0.0.1 --port 8080
+sudo bash deploy/install-vps.sh clips.mondomaine.fr
 ```
 
-Derrière un reverse proxy HTTPS (`deploy/Caddyfile`) et en service (`deploy/videocam-publisher.service`).
+Le script installe Python, Caddy (HTTPS automatique), le service systemd, et affiche l'adresse du
+tableau de bord. Installation manuelle : `pip install -e ".[publisher]"`, `videocam publisher`,
+derrière `deploy/Caddyfile` et `deploy/videocam-publisher.service`.
 
 ## Connexion des comptes existants
 
@@ -85,7 +87,10 @@ Derrière un reverse proxy HTTPS (`deploy/Caddyfile`) et en service (`deploy/vid
    automatiquement. Le tableau de bord `https://<vps>/dashboard?key=<VIDEOCAM_TOKEN>` affiche un lien
    « connecter » pour chaque compte qui ne l'est pas encore.
 
-`videocam status` (depuis le PC) ou le tableau de bord montrent ensuite, par compte : connexion, stock
+`videocam check` (depuis le PC) interroge ensuite chaque plateforme **sans rien publier** et confirme,
+compte par compte, que la connexion est utilisable (nom du compte, niveaux de confidentialité permis,
+quota restant). La page affichée après chaque connexion fait la même vérification.
+`videocam status` ou le tableau de bord montrent ensuite, par compte : connexion, stock
 en file, publications, échecs, prochain créneau et dernière erreur.
 
 ## Maximiser le nombre de publications
@@ -136,6 +141,7 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 |---|---|---|
 | POST | `/api/clips` | réception d'un clip (multipart `file` + `meta`) |
 | GET | `/api/status` | comptes, files, créneaux, stock minimal (`backlog_days`) |
+| GET | `/api/check` | vérifie chaque compte auprès de sa plateforme, sans publier |
 | GET | `/api/jobs?status=&account=` | historique et file |
 | POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job en échec · retirer un job de la file |
 | POST | `/api/accounts/{nom}/resume` | lever la pause d'un compte |
@@ -154,6 +160,7 @@ pytest
 
 ```
 src/videocam/
+  onboarding.py    assistant `videocam setup`
   config.py        configuration YAML (worker, publisher, comptes) + secrets par variables d'environnement
   ingest.py        yt-dlp : chaînes, métadonnées, heatmap, audio, sections ; sources locales
   transcribe.py    faster-whisper, mots horodatés, cache JSON

@@ -14,6 +14,16 @@ app = typer.Typer(help="videocam : vidéos YouTube -> shorts verticaux -> TikTok
 ConfigOpt = typer.Option("config.yaml", "--config", "-c", help="Config du worker (PC)")
 
 
+@app.callback()
+def _load_dotenv(env_file: Path = typer.Option(Path(".env"), "--env-file", help="variables à charger")) -> None:
+    """Charge le .env du dossier courant (sans écraser les variables déjà définies)."""
+    from .onboarding import read_env
+
+    for key, value in read_env(env_file).items():
+        if value:
+            os.environ.setdefault(key, value)
+
+
 def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -57,6 +67,26 @@ def ship(config: Path = ConfigOpt, verbose: bool = False) -> None:
 
     _setup_logging(verbose)
     typer.echo(f"{Pipeline(load_worker_config(config)).ship_pending()} clip(s) envoyé(s)")
+
+
+@app.command()
+def setup(role: str = typer.Option("both", help="worker (PC), publisher (VPS) ou both"),
+          root: Path = typer.Option(Path("."), help="dossier du projet")) -> None:
+    """Assistant de mise en route : .env, config.yaml, publisher.yaml et liens de connexion des comptes."""
+    from . import onboarding
+
+    roles = {"worker", "publisher"} if role == "both" else {role}
+    if not roles <= {"worker", "publisher"}:
+        raise typer.BadParameter("role : worker, publisher ou both")
+    vps_url = typer.prompt("URL HTTPS publique du VPS (ex. https://clips.mondomaine.fr, vide = plus tard)",
+                           default="", show_default=False).strip().rstrip("/")
+    wanted = typer.prompt("Plateformes (youtube,tiktok,instagram)", default="youtube,tiktok,instagram")
+    plats = [p.strip() for p in wanted.split(",") if p.strip() in onboarding.APP_KEYS]
+    env = onboarding.setup_env(root, roles, plats)
+    if "worker" in roles:
+        onboarding.setup_worker(root, vps_url)
+    accounts = onboarding.setup_publisher(root, vps_url, plats) if "publisher" in roles else []
+    onboarding.print_next_steps(vps_url, env, accounts, roles)
 
 
 @app.command()

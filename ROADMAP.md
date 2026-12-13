@@ -47,12 +47,12 @@ Légende : [x] fait · [ ] à faire
 - [ ] vérifier les droits sur les sources (tes vidéos, programmes de clipping, autorisations écrites)
 
 ## Validé
-- 28 tests automatiques (rendu ffmpeg réel crop/split/flou, sections, pipeline local, publisher, migration)
+- 35 tests automatiques (rendu ffmpeg réel crop/split/flou, sections, pipeline local, publisher, migration)
 - téléchargement réel par sections sur YouTube + rendu NVENC 1080x1920 exact à l'image près
 - service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /oauth
 - non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes)
 
 ## 7. Raccourcir la mise en route (ajouté après revue)
 - [x] vérification réelle des comptes connectés sans rien publier (`videocam check`, `/api/check`)
-- [ ] assistant `videocam setup` : génère `.env`, `config.yaml`, `publisher.yaml` et les liens de connexion
-- [ ] script d'installation du VPS (`deploy/install-vps.sh`)
+- [x] assistant `videocam setup` : génère `.env`, `config.yaml`, `publisher.yaml` et les liens de connexion
+- [x] script d'installation du VPS (`deploy/install-vps.sh`)
