@@ -395,6 +395,49 @@ def is_connected(account: AccountConfig, store: Store) -> bool:
     return bool(tok)
 
 
+def check_account(account: AccountConfig, store: Store) -> dict:
+    """Vérifie, sans rien publier, que le compte est connecté et utilisable. Renvoie {"ok", "detail"}."""
+    try:
+        if account.platform == "youtube":
+            from google.auth.exceptions import RefreshError
+            from google.auth.transport.requests import Request
+            from google.oauth2.credentials import Credentials
+
+            creds = Credentials(token=None, refresh_token=_youtube_refresh_token(account, store),
+                                client_id=require_env("YOUTUBE_CLIENT_ID"),
+                                client_secret=require_env("YOUTUBE_CLIENT_SECRET"),
+                                token_uri=GOOGLE_TOKEN, scopes=YOUTUBE_SCOPES)
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                raise AccountError(f"jeton YouTube refusé : {exc}", reconnect=True) from exc
+            return {"ok": True, "detail": "jeton YouTube valide (droit d'upload)"}
+        if account.platform == "tiktok":
+            token = _tiktok_access_token(account, store)
+            with httpx.Client(base_url=TIKTOK_API, timeout=30, headers={
+                    "Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}) as c:
+                info = _tiktok_post(c, "/v2/post/publish/creator_info/query/", {})
+            options = info.get("privacy_level_options") or []
+            ok = not options or account.privacy_level in options
+            return {"ok": ok, "detail": f"@{info.get('creator_username')} · confidentialités {options}"
+                    + ("" if ok else f" · {account.privacy_level} non autorisé"),
+                    "max_duration_s": info.get("max_video_post_duration_sec")}
+        tok = _instagram_token(account, store)
+        base = f"{IG_GRAPH}/{account.api_version}"
+        r = httpx.get(f"{base}/me", timeout=30, params={"fields": "user_id,username,account_type",
+                                                         "access_token": tok["access_token"]})
+        _ig_raise(r, "lecture du compte Instagram")
+        me = r.json()
+        r = httpx.get(f"{base}/{tok['user_id']}/content_publishing_limit", timeout=30,
+                      params={"fields": "quota_usage,config", "access_token": tok["access_token"]})
+        quota = (r.json().get("data") or [{}])[0] if r.status_code < 400 else {}
+        used, total = quota.get("quota_usage"), (quota.get("config") or {}).get("quota_total")
+        return {"ok": True, "detail": f"@{me.get('username')} ({me.get('account_type')}) · "
+                                      f"publications API sur 24 h : {used}/{total}"}
+    except (AccountError, PermanentError, RuntimeError, httpx.HTTPError) as exc:
+        return {"ok": False, "detail": str(exc)}
+
+
 def authorize_url(platform: str, redirect_uri: str, state: str) -> str:
     return {"youtube": youtube_authorize_url, "tiktok": tiktok_authorize_url,
             "instagram": instagram_authorize_url}[platform](redirect_uri, state)

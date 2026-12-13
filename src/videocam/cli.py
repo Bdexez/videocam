@@ -92,6 +92,24 @@ def status(config: Path = ConfigOpt) -> None:
             typer.echo(f"    dernière erreur : {a['last_error']}")
 
 
+@app.command()
+def check(config: Path = ConfigOpt) -> None:
+    """Vérifie chaque compte du VPS auprès de sa plateforme, sans rien publier."""
+    from .config import load_worker_config
+    from .shipper import Shipper
+
+    cfg = load_worker_config(config)
+    if not cfg.shipper.vps_url:
+        raise typer.BadParameter("shipper.vps_url n'est pas renseigné dans la config")
+    results = Shipper(cfg.shipper).check()
+    for r in results:
+        typer.echo(f"{'✔' if r['ok'] else '✘'} {r['account']:<14} {r['platform']:<9} {r['detail']}")
+        if r.get("connect"):
+            typer.echo(f"    connecter : {r['connect']}")
+    if not all(r["ok"] for r in results):
+        raise typer.Exit(1)
+
+
 @app.command("auth-youtube")
 def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
     """Ancien mode : connexion YouTube en local, affiche le refresh token à mettre sur le VPS.

@@ -51,3 +51,8 @@ Légende : [x] fait · [ ] à faire
 - téléchargement réel par sections sur YouTube + rendu NVENC 1080x1920 exact à l'image près
 - service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /oauth
 - non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes)
+
+## 7. Raccourcir la mise en route (ajouté après revue)
+- [x] vérification réelle des comptes connectés sans rien publier (`videocam check`, `/api/check`)
+- [ ] assistant `videocam setup` : génère `.env`, `config.yaml`, `publisher.yaml` et les liens de connexion
+- [ ] script d'installation du VPS (`deploy/install-vps.sh`)

@@ -40,3 +40,8 @@ class Shipper:
         r = self.client.get("/api/status", timeout=15)
         r.raise_for_status()
         return r.json()
+
+    def check(self) -> list[dict]:
+        r = self.client.get("/api/check", timeout=120)
+        r.raise_for_status()
+        return r.json()

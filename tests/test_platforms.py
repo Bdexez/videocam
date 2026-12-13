@@ -1,0 +1,91 @@
+"""Classification des erreurs des plateformes et vérification des comptes, avec des réponses HTTP simulées."""
+
+import httpx
+import pytest
+
+pytest.importorskip("fastapi")
+
+from videocam.config import AccountConfig  # noqa: E402
+from videocam.publisher import platforms  # noqa: E402
+from videocam.publisher.platforms import AccountError, PermanentError  # noqa: E402
+from videocam.publisher.store import Store  # noqa: E402
+
+
+def _resp(status: int, body: dict) -> httpx.Response:
+    return httpx.Response(status, json=body, request=httpx.Request("GET", "https://x"))
+
+
+def test_instagram_errors_are_classified():
+    platforms._ig_raise(_resp(200, {}), "ok")  # pas d'exception
+    with pytest.raises(AccountError) as e:
+        platforms._ig_raise(_resp(400, {"error": {"code": 190, "message": "token expired"}}), "x")
+    assert e.value.reconnect
+    with pytest.raises(AccountError):
+        platforms._ig_raise(_resp(400, {"error": {"code": 4, "message": "rate"}}), "x")
+    with pytest.raises(RuntimeError) as e:
+        platforms._ig_raise(_resp(500, {"error": {"code": 2}}), "x")
+    assert not isinstance(e.value, (AccountError, PermanentError))
+    with pytest.raises(PermanentError):
+        platforms._ig_raise(_resp(400, {"error": {"code": 100, "message": "bad video"}}), "x")
+
+
+def test_tiktok_errors_are_classified():
+    def client(status, code):
+        transport = httpx.MockTransport(lambda req: httpx.Response(status, json={"error": {"code": code, "message": "m"}}))
+        return httpx.Client(base_url="https://t", transport=transport)
+
+    assert platforms._tiktok_post(client(200, "ok"), "/p", {}) == {}
+    with pytest.raises(AccountError):
+        platforms._tiktok_post(client(403, "spam_risk_too_many_posts"), "/p", {})
+    with pytest.raises(AccountError) as e:
+        platforms._tiktok_post(client(401, "access_token_invalid"), "/p", {})
+    assert e.value.reconnect
+    with pytest.raises(PermanentError):
+        platforms._tiktok_post(client(400, "invalid_params"), "/p", {})
+
+
+def test_tiktok_chunks():
+    assert platforms.tiktok_chunks(30 * 2**20) == (30 * 2**20, 1)
+    size = 95 * 2**20
+    chunk, n = platforms.tiktok_chunks(size)
+    assert chunk == 10 * 2**20 and n == 9 and size - chunk * (n - 1) < 64 * 2**20
+
+
+def test_check_account_tiktok_and_instagram(tmp_path, monkeypatch):
+    store = Store(tmp_path / "p.db")
+    tt = AccountConfig(name="tt", platform="tiktok")
+    monkeypatch.setattr(platforms, "_tiktok_access_token", lambda a, s: "tok")
+    monkeypatch.setattr(platforms, "_tiktok_post", lambda c, p, d: {
+        "creator_username": "moi", "privacy_level_options": ["SELF_ONLY"], "max_video_post_duration_sec": 600})
+    res = platforms.check_account(tt, store)
+    assert res["ok"] and "@moi" in res["detail"]
+    res = platforms.check_account(tt.model_copy(update={"privacy_level": "PUBLIC_TO_EVERYONE"}), store)
+    assert not res["ok"] and "non autorisé" in res["detail"]
+
+    ig = AccountConfig(name="ig", platform="instagram")
+    assert not platforms.check_account(ig, store)["ok"]          # pas de jeton -> non connecté
+    store.save_token("ig", {"access_token": "a", "user_id": "42", "expires_at": 4e9})
+
+    def fake_get(url, **kw):
+        if url.endswith("/me"):
+            return _resp(200, {"username": "moi_ig", "account_type": "BUSINESS"})
+        return _resp(200, {"data": [{"quota_usage": 3, "config": {"quota_total": 100}}]})
+    monkeypatch.setattr(platforms.httpx, "get", fake_get)
+    res = platforms.check_account(ig, store)
+    assert res["ok"] and "@moi_ig" in res["detail"] and "3/100" in res["detail"]
+
+
+def test_publisher_check_reports_missing_app_and_connection(tmp_path, monkeypatch):
+    from videocam.config import PublisherConfig
+    from videocam.publisher.server import Publisher
+
+    pub = Publisher(PublisherConfig.model_validate({
+        "data_dir": str(tmp_path), "public_base_url": "https://vps.example",
+        "accounts": [{"name": "yt", "platform": "youtube"}]}))
+    for k in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    assert "absents" in pub.check(pub.cfg.accounts[0])["detail"]
+    monkeypatch.setenv("YOUTUBE_CLIENT_ID", "id")
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRET", "secret")
+    res = pub.check(pub.cfg.accounts[0])
+    assert not res["ok"] and res["connect"] == "https://vps.example/oauth/yt/start?key=<VIDEOCAM_TOKEN>"

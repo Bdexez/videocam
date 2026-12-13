@@ -5,6 +5,7 @@
 - GET  /api/jobs                     historique et file (filtres ?status= &account=)
 - POST /api/jobs/{id}/retry|cancel   gestion manuelle d'un job
 - POST /api/accounts/{nom}/resume    lève la pause d'un compte
+- GET  /api/check                    vérifie chaque compte auprès de sa plateforme, sans rien publier
 - GET  /dashboard?key=<jeton>        tableau de bord HTML
 - GET  /media/<fichier>              fichiers servis publiquement (Instagram les télécharge depuis là)
 - GET  /oauth/<compte>/start?key=<jeton> puis /oauth/<plateforme>/callback : connexion d'un compte
@@ -202,6 +203,18 @@ class Publisher:
             ex.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------------ état
+    def check(self, account: AccountConfig) -> dict:
+        if not platforms.env_ready(account.platform):
+            res = {"ok": False, "detail": f"identifiants de l'app {account.platform} absents du .env du VPS"}
+        elif not platforms.is_connected(account, self.store):
+            res = {"ok": False, "detail": "compte non connecté",
+                   "connect": f"{self.cfg.public_base_url.rstrip('/')}/oauth/{account.name}/start?key=<VIDEOCAM_TOKEN>"}
+        else:
+            res = platforms.check_account(account, self.store)
+            if res["ok"]:
+                self.store.resume_account(account.name)  # reconnecté : on lève une éventuelle pause
+        return {"account": account.name, "platform": account.platform, **res}
+
     def status(self) -> dict:
         now = self.clock()
         sizes = self.store.queue_sizes()
@@ -309,6 +322,20 @@ def cancel_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/check", dependencies=[Depends(check_token)])
+def check_accounts(pub: Publisher = Depends(get_publisher)) -> list[dict]:
+    """Vérifie chaque compte actif auprès de sa plateforme, sans rien publier."""
+    return [pub.check(a) for a in pub.cfg.accounts if a.enabled]
+
+
+@app.post("/api/accounts/{name}/check", dependencies=[Depends(check_token)])
+def check_one(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
+    account = pub.cfg.account(name)
+    if account is None:
+        raise HTTPException(404, "compte inconnu")
+    return pub.check(account)
+
+
 @app.post("/api/accounts/{name}/resume", dependencies=[Depends(check_token)])
 def resume_account(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
     if not pub.cfg.account(name):
@@ -389,5 +416,8 @@ def oauth_callback(platform: str, code: str = "", state: str = "", error: str = 
     token = platforms.exchange_code(account, code, _redirect_uri(pub, platform))
     pub.store.save_token(account.name, token)
     pub.store.resume_account(account.name)
+    check = pub.check(account)
     who = html.escape(str(token.get("username") or account.name))
-    return f"<h1>{html.escape(account.name)} connecté ✅</h1><p>Compte : {who}. Tu peux fermer cet onglet.</p>"
+    verdict = "✅ prêt à publier" if check["ok"] else "⚠️ connecté mais pas encore utilisable"
+    return (f"<h1>{html.escape(account.name)} connecté</h1><p>Compte : {who}</p>"
+            f"<p>{verdict} — {html.escape(check['detail'])}</p><p>Tu peux fermer cet onglet.</p>")
