@@ -82,7 +82,7 @@ class Pipeline:
         media = self.root / "media"
         downloaded: list[Path] = []
         try:
-            if meta.is_local:
+            if meta.local_path is not None:
                 audio = Path(meta.local_path)
             else:
                 audio = ingest.download_audio(meta, media, cfg.ingest)
@@ -118,7 +118,7 @@ class Pipeline:
                     p.unlink(missing_ok=True)
 
     def _fetch_video(self, meta: VideoMeta, clips: list[Clip]) -> list[MediaPart]:
-        if meta.is_local:
+        if meta.local_path is not None:
             return [MediaPart(Path(meta.local_path))]
         media = self.root / "media"
         ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, self.cfg.ingest)
@@ -272,15 +272,14 @@ class Pipeline:
 
     def run_forever(self) -> None:
         interval = self.cfg.sources.poll_minutes * 60
-        prev_handlers: dict[int, object] = {}
+        prev_handlers = {}
         if threading.current_thread() is threading.main_thread():
             def _handle_signal(signum, _frame):
                 log.info("signal %s reçu : arrêt propre en cours...", signum)
                 self.stop()
 
             for sig in (signal.SIGTERM, signal.SIGINT):
-                prev_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, _handle_signal)
+                prev_handlers[sig] = signal.signal(sig, _handle_signal)
         try:
             while not self._stop.is_set():
                 started = time.time()

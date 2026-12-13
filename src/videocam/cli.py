@@ -86,7 +86,7 @@ def preview(
         from .config import SubtitleStyle
 
         cfg.render = cfg.render.model_copy(
-            update={"subtitles": SubtitleStyle(preset=preset, font=cfg.render.subtitles.font)}
+            update={"subtitles": SubtitleStyle.model_validate({"preset": preset, "font": cfg.render.subtitles.font})}
         )
     dest_dir = out_dir or (cfg.workdir / "preview")
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +96,7 @@ def preview(
     path = Path(url).expanduser()
     meta = ingest.local_meta(path) if path.is_file() else ingest.fetch_meta(url, cfg.ingest)
     try:
-        if meta.is_local:
+        if meta.local_path is not None:
             audio = Path(meta.local_path)
         else:
             audio = ingest.download_audio(meta, media_dir, cfg.ingest)
@@ -108,7 +108,7 @@ def preview(
         if not clips:
             typer.echo("Aucun moment retenu.")
             return
-        if meta.is_local:
+        if meta.local_path is not None:
             parts = [ingest.MediaPart(Path(meta.local_path))]
         else:
             ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, cfg.ingest)
@@ -306,8 +306,8 @@ def doctor(config: Path = ConfigOpt) -> None:
                 from .shipper import Shipper
 
                 st = Shipper(cfg.shipper).status()
-                ok = sum(1 for a in st["accounts"] if a["enabled"] and a["connected"])
-                typer.echo(f"✔ VPS joignable, {ok} compte(s) connecté(s)")
+                connected = sum(1 for a in st["accounts"] if a["enabled"] and a["connected"])
+                typer.echo(f"✔ VPS joignable, {connected} compte(s) connecté(s)")
             except Exception as exc:
                 typer.echo(f"✘ VPS injoignable : {exc}")
 

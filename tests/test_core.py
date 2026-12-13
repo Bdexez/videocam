@@ -348,6 +348,13 @@ def test_due_slot_consumes_each_slot_once_and_caps_per_day():
     assert due_slot(sched, _at(2, 18, 5), used, _at(2, 18, 0).timestamp()) is None  # écart minimal
 
 
+def test_due_slot_ignores_missing_dates_and_counts_publications_without_slot():
+    schedule = PlatformSchedule(slots=["12:30"], max_per_day=1, grace_minutes=60)
+    now = _at(2, 12, 40)
+    assert due_slot(schedule, now, [(None, None)], None) == _at(2, 12, 30).timestamp()
+    assert due_slot(schedule, now, [(None, _at(2, 10).timestamp())], None) is None
+
+
 def test_priority_prefers_fresh_high_scores():
     assert priority(90, 0, 48) == 90
     assert priority(90, 48, 48) == 45

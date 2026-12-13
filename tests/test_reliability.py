@@ -52,6 +52,19 @@ def test_store_busy_timeout(tmp_path):
     assert store.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
 
 
+def test_duplicate_job_returns_its_own_id_after_another_insert(tmp_path):
+    from videocam.publisher.store import Store
+
+    store = Store(tmp_path / "publisher.db")
+    clip = store.add_clip("test.mp4", {})
+    original = store.add_job(clip, "yt-main", status="pending_review")
+    assert store.add_job(clip, "tt-main") != original
+    assert store.add_job(clip, "yt-main") == original
+    jobs = store.jobs_for_clip(clip)
+    assert len(jobs) == 2
+    assert next(job["status"] for job in jobs if job["id"] == original) == "pending_review"
+
+
 def test_pipeline_graceful_stop(tmp_path, monkeypatch):
     cfg = WorkerConfig.model_validate({"workdir": str(tmp_path / "data")})
     pipe = Pipeline(cfg)

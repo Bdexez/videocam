@@ -107,7 +107,9 @@ class WorkerDB:
                 (video_id, start, end, str(path), json.dumps(meta, ensure_ascii=False), time.time()),
             )
             self.conn.commit()
-            return int(cur.lastrowid)
+            if cur.lastrowid is None:
+                raise sqlite3.DatabaseError("Identifiant du clip introuvable après insertion")
+            return cur.lastrowid
 
     def unshipped_clips(self) -> list[sqlite3.Row]:
         with self._lock:

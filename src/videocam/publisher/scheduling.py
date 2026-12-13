@@ -7,7 +7,7 @@ moments passent donc devant, et une file trop longue ne repousse pas tout à dan
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 from ..config import AccountConfig, PlatformSchedule
@@ -18,7 +18,7 @@ def _hm(value: str) -> tuple[int, int]:
     return hh, mm
 
 
-def day_slots(schedule: PlatformSchedule, day: date, zone: ZoneInfo) -> list[datetime]:
+def day_slots(schedule: PlatformSchedule, day: date, zone: tzinfo | None) -> list[datetime]:
     """Créneaux d'un jour : explicites, sinon `max_per_day` créneaux régulièrement répartis dans la plage."""
     if schedule.slots:
         times = sorted(_hm(s) for s in schedule.slots)
@@ -45,9 +45,10 @@ def due_slot(schedule: PlatformSchedule, now: datetime, used: list[tuple[float |
     assert isinstance(zone, ZoneInfo)
     consumed = {round(s) for s, _ in used if s is not None}
     today = now.date()
+    timestamps = (slot if slot is not None else published for slot, published in used)
     published_today = sum(
-        1 for s, p in used
-        if datetime.fromtimestamp(s if s is not None else p, zone).date() == today
+        1 for timestamp in timestamps
+        if timestamp is not None and datetime.fromtimestamp(timestamp, zone).date() == today
     )
     if published_today >= schedule.max_per_day:
         return None

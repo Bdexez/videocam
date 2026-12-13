@@ -204,8 +204,8 @@ def download_sections(meta: VideoMeta, ranges: list[tuple[float, float]], out_di
         if len(parts) != len(ranges):
             raise RuntimeError(f"{len(parts)}/{len(ranges)} sections téléchargées pour {meta.id}")
     except BaseException:
-        for p in parts:
-            p.path.unlink(missing_ok=True)
+        for part in parts:
+            part.path.unlink(missing_ok=True)
         for p in out_dir.glob(f"{meta.id}.video.*"):
             if p not in before:
                 p.unlink(missing_ok=True)

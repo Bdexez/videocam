@@ -252,7 +252,8 @@ class WorkerConfig(BaseModel):
 
 # --------------------------------------------------------------------------- publisher (VPS)
 
-PLATFORM_NAMES = ("youtube", "tiktok", "instagram")
+PlatformName = Literal["youtube", "tiktok", "instagram"]
+PLATFORM_NAMES: tuple[PlatformName, ...] = ("youtube", "tiktok", "instagram")
 
 
 class PlatformSchedule(BaseModel):
@@ -279,7 +280,7 @@ class AccountConfig(PlatformSchedule):
     """Un compte connecté. Plusieurs comptes par plateforme sont possibles."""
 
     name: str                             # identifiant libre : "yt-main", "tiktok-fr"...
-    platform: Literal["youtube", "tiktok", "instagram"]
+    platform: PlatformName
     timezone: str | None = None           # None = celui du publisher
     languages: list[str] | None = None    # ne publie que les clips dans ces langues (None = toutes)
     max_age_days: float = Field(default=14, gt=0.0)

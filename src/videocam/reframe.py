@@ -142,7 +142,7 @@ def track_faces(video: Path, start: float, end: float, model: Path | None, sampl
     detector = cv2.FaceDetectorYN.create(str(model), "", (det_w, det_h), 0.7, 0.3, 50)
 
     samples: list[Sample] = []
-    prev_tracks: list[tuple[float, float, float, object]] = []  # (cx_det, cy_det, size_det, patch)
+    prev_tracks: list[tuple[float, float, float, np.ndarray | None]] = []  # (cx_det, cy_det, size_det, patch)
     for i, frame in enumerate(iter_frames(video, start, duration, sample_fps, det_w, det_h)):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         _, found = detector.detect(frame)
@@ -151,7 +151,7 @@ def track_faces(video: Path, start: float, end: float, model: Path | None, sampl
         raw_boxes = raw_boxes[:4]
 
         faces: list[Face] = []
-        cur_tracks: list[tuple[float, float, float, object]] = []
+        cur_tracks: list[tuple[float, float, float, np.ndarray | None]] = []
         for f in raw_boxes:
             fx, fy, fw, fh = float(f[0]), float(f[1]), float(f[2]), float(f[3])
             cx_d, cy_d = fx + fw / 2, fy + fh / 2
@@ -219,11 +219,12 @@ def select_active_speaker(samples: list[Sample], min_activity: float = 0.008,
             scores.append((face, smoothed))
 
         best_face, best_score = max(scores, key=lambda x: x[1])
+        previous_cx = last_cx
         if best_score < min_activity:
             # Pas d'activité vocale claire : on garde l'interlocuteur précédent s'il est toujours visible
-            if last_cx is not None:
-                nearest = min(s.faces, key=lambda f: abs(f.cx - last_cx))
-                if abs(nearest.cx - last_cx) < max(nearest.w * 1.5, 160.0):
+            if previous_cx is not None:
+                nearest = min(s.faces, key=lambda f: abs(f.cx - previous_cx))
+                if abs(nearest.cx - previous_cx) < max(nearest.w * 1.5, 160.0):
                     chosen = nearest
                 else:
                     chosen = s.faces[0]
@@ -231,9 +232,9 @@ def select_active_speaker(samples: list[Sample], min_activity: float = 0.008,
                 chosen = s.faces[0]
         else:
             chosen = best_face
-            if last_cx is not None:
-                prev_pair = min(scores, key=lambda x: abs(x[0].cx - last_cx))
-                if (abs(prev_pair[0].cx - last_cx) < max(prev_pair[0].w * 1.5, 160.0)
+            if previous_cx is not None:
+                prev_pair = min(scores, key=lambda x: abs(x[0].cx - previous_cx))
+                if (abs(prev_pair[0].cx - previous_cx) < max(prev_pair[0].w * 1.5, 160.0)
                         and prev_pair[1] >= min_activity
                         and best_score < prev_pair[1] * switch_margin):
                     chosen = prev_pair[0]

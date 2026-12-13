@@ -149,10 +149,13 @@ class Store:
         return rows[0] if rows else None
 
     def add_clip(self, file: str, meta: dict) -> int:
-        return int(self._exec(
+        cur = self._exec(
             "INSERT INTO clips(file, meta, clip_key, score, created_at) VALUES (?,?,?,?,?)",
             (file, json.dumps(meta, ensure_ascii=False), meta.get("clip_key"), float(meta.get("score") or 0),
-             time.time())).lastrowid)
+             time.time()))
+        if cur.lastrowid is None:
+            raise sqlite3.DatabaseError("Identifiant du clip introuvable après insertion")
+        return cur.lastrowid
 
     def purgeable_clips(self, older_than: float) -> list[sqlite3.Row]:
         return self._all(
@@ -181,9 +184,17 @@ class Store:
     # jobs --------------------------------------------------------------------
     def add_job(self, clip_id: int, account: str, status: str = "queued") -> int:
         now = time.time()
-        return int(self._exec(
-            "INSERT OR IGNORE INTO jobs(clip_id, account, status, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (clip_id, account, status, now, now)).lastrowid)
+        with self._lock:
+            cur = self._exec(
+                "INSERT OR IGNORE INTO jobs(clip_id, account, status, created_at, updated_at) VALUES (?,?,?,?,?)",
+                (clip_id, account, status, now, now))
+            if cur.rowcount and cur.lastrowid is not None:
+                return cur.lastrowid
+            # Une insertion ignorée peut laisser le dernier identifiant d'un autre job.
+            row = self.conn.execute("SELECT id FROM jobs WHERE clip_id=? AND account=?", (clip_id, account)).fetchone()
+            if row is None:
+                raise sqlite3.DatabaseError("Identifiant du job introuvable après insertion")
+            return int(row["id"])
 
     def jobs_for_clip(self, clip_id: int) -> list[dict]:
         return [dict(r) for r in self._all("SELECT id, account, status FROM jobs WHERE clip_id=?", (clip_id,))]
@@ -316,7 +327,7 @@ class Store:
         return out
 
     # comptes -----------------------------------------------------------------
-    def pause_account(self, account: str, until: float, error: str) -> None:
+    def pause_account(self, account: str, until: float, error: str | None) -> None:
         self._exec("""INSERT INTO accounts_state(account, paused_until, last_error, updated_at) VALUES (?,?,?,?)
                       ON CONFLICT(account) DO UPDATE SET paused_until=excluded.paused_until,
                         last_error=excluded.last_error, updated_at=excluded.updated_at""",

@@ -13,6 +13,8 @@ from .config import ShipperConfig
 
 class Shipper:
     def __init__(self, cfg: ShipperConfig):
+        if not cfg.vps_url:
+            raise ValueError("L’envoi nécessite une URL de VPS")
         token = os.environ.get(cfg.token_env)
         if not token:
             raise RuntimeError(f"{cfg.token_env} doit contenir le jeton partagé avec le VPS")
