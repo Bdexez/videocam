@@ -47,6 +47,39 @@ def test_build_ass_highlights_each_word():
     assert "TU SAVAIS ÇA ?" in ass
 
 
+def test_subtitle_presets_safe_zones_and_watermark():
+    from videocam.config import SubtitleStyle
+
+    words = clip_words(make_transcript().words, 1.0, 5.0)
+    # Preset hormozi + surcharge explicite de font
+    st = SubtitleStyle(preset="hormozi", font="Inter", margin_v=100)
+    assert st.highlight_color == "#00FF88" and st.max_words == 2 and st.font == "Inter"
+    cfg = RenderConfig(subtitles=st, watermark_text="@MonCompte", watermark_opacity=0.4)
+    ass = build_ass(words, 4.0, cfg, hook="Incroyable")
+    # Safe zones : margin_v relevé >= 440 et margin_r >= 150
+    sub_style = next(l for l in ass.splitlines() if l.startswith("Style: Sub,"))
+    cols = sub_style.split(",")
+    assert int(cols[20]) >= 150 and int(cols[21]) >= 440
+    assert "Style: Watermark," in ass and "@MonCompte" in ass
+    assert r"\fscx92\fscy92\t(0,180,\fscx100\fscy100)" in ass
+
+    # Preset box active BorderStyle=3
+    st_box = SubtitleStyle(preset="box")
+    assert st_box.border_style == 3 and st_box.highlight_color == "#00E5FF"
+
+
+def test_compute_kept_segments_and_remap_words():
+    from videocam.render import compute_kept_segments, remap_words
+
+    kept = compute_kept_segments(10.0, [(3.0, 5.0)], keep_s=0.4)
+    assert kept == [(0.0, 3.2), (4.8, 10.0)]
+    words = [Word(1.0, 1.5, "avant"), Word(5.5, 6.0, "après")]
+    remapped = remap_words(words, kept)
+    assert remapped[0].start == 1.0 and remapped[0].end == 1.5
+    assert remapped[1].start == pytest.approx(3.9, abs=0.01)
+    assert remapped[1].end == pytest.approx(4.4, abs=0.01)
+
+
 # ------------------------------------------------------------------ sélection IA
 
 def test_refine_snaps_to_sentences_and_drops_overlaps():

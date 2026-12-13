@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -111,8 +112,90 @@ def hdr_to_sdr_filter(info: VideoInfo) -> str:
     return "zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
 
 
+SILENCE_START_RE = re.compile(r"silence_start:\s*([0-9.]+)")
+SILENCE_END_RE = re.compile(r"silence_end:\s*([0-9.]+)")
+
+
+def detect_silences(video: Path, start: float, duration: float, threshold_db: float = -35.0,
+                    min_silence_s: float = 0.8) -> list[tuple[float, float]]:
+    """Détecte les plages de silence interne (temps relatifs au début du clip) via ffmpeg silencedetect."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats",
+        "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video),
+        "-vn", "-af", f"silencedetect=noise={threshold_db}dB:d={min_silence_s}",
+        "-f", "null", "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    silences: list[tuple[float, float]] = []
+    cur_start: float | None = None
+    for line in proc.stderr.splitlines():
+        m_start = SILENCE_START_RE.search(line)
+        if m_start:
+            cur_start = float(m_start.group(1))
+            continue
+        m_end = SILENCE_END_RE.search(line)
+        if m_end and cur_start is not None:
+            end_t = min(duration, float(m_end.group(1)))
+            if end_t > cur_start:
+                silences.append((cur_start, end_t))
+            cur_start = None
+    if cur_start is not None and duration > cur_start:
+        silences.append((cur_start, duration))
+    return silences
+
+
+def compute_kept_segments(duration: float, silences: list[tuple[float, float]],
+                          keep_s: float = 0.25) -> list[tuple[float, float]]:
+    """Calcule les segments à conserver après raccourcissement doux des longs silences internes."""
+    if not silences or duration <= 0:
+        return [(0.0, duration)]
+    cuts: list[tuple[float, float]] = []
+    pad = keep_s / 2.0
+    for s0, s1 in sorted(silences):
+        # On ne raccourcit que les silences internes (évite de couper le début/fin utile)
+        if s0 <= 0.1 or s1 >= duration - 0.1:
+            continue
+        if s1 - s0 > keep_s:
+            cuts.append((s0 + pad, s1 - pad))
+    if not cuts:
+        return [(0.0, duration)]
+    kept: list[tuple[float, float]] = []
+    cursor = 0.0
+    for c0, c1 in cuts:
+        if c0 > cursor + 0.02:
+            kept.append((round(cursor, 3), round(c0, 3)))
+        cursor = max(cursor, c1)
+    if duration > cursor + 0.02:
+        kept.append((round(cursor, 3), round(duration, 3)))
+    return kept or [(0.0, duration)]
+
+
+def remap_time(t: float, kept: list[tuple[float, float]]) -> float:
+    """Projette un instant d'origine dans la timeline compactée après jump-cuts."""
+    acc = 0.0
+    for a, b in kept:
+        if t <= a:
+            return round(acc, 3)
+        if t <= b:
+            return round(acc + (t - a), 3)
+        acc += (b - a)
+    return round(acc, 3)
+
+
+def remap_words(words: list[Word], kept: list[tuple[float, float]]) -> list[Word]:
+    out: list[Word] = []
+    for w in words:
+        ns = remap_time(w.start, kept)
+        ne = remap_time(w.end, kept)
+        if ne <= ns:
+            ne = round(ns + 0.05, 3)
+        out.append(Word(start=ns, end=ne, text=w.text))
+    return out
+
+
 def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None,
-                 hdr_filter: str = "", seg_cmds: dict[int, str] | None = None) -> str:
+                 hdr_filter: str = "", seg_cmds: dict[int, str] | None = None,
+                 apply_ass: bool = True, out_label: str = "v") -> str:
     W, H, fps = cfg.width, cfg.height, cfg.fps
     prefix = f"[0:v]{hdr_filter}[src];" if hdr_filter else ""
     vin = "[src]" if hdr_filter else "[0:v]"
@@ -164,7 +247,8 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
                  f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.08[bg];"
                  f"[fgsrc]scale={W}:-2:flags=lanczos[fg];"
                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{H // 16},setsar=1")
-    return f"{prefix}{chain},fps={fps},ass={ass_name}[v]"
+    ass_part = f",ass={ass_name}" if apply_ass else ""
+    return f"{prefix}{chain},fps={fps}{ass_part}[{out_label}]"
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
@@ -188,13 +272,26 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
                               src_size=(src_w, src_h))
     plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split)
 
+    # Optionnel : suppression douce des longs silences internes (jump-cuts)
+    kept: list[tuple[float, float]] = [(0.0, duration)]
+    if cfg.trim_silences and info.has_audio:
+        silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db, cfg.min_silence_s)
+        kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+    has_jump_cuts = len(kept) > 1
+    out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
+
+    c_words = clip_words(words, clip.start, clip.end)
+    if has_jump_cuts:
+        c_words = remap_words(c_words, kept)
+
     stem = out.stem
     ass_name, cmd_name = f"{stem}.ass", None
     seg_cmds: dict[int, str] = {}
     tmp_files: list[str] = [ass_name]
     (work_dir / ass_name).write_text(
-        build_ass(clip_words(words, clip.start, clip.end), duration, cfg, clip.hook,
-                  center=plan.layout == "split"), encoding="utf-8")
+        build_ass(c_words, out_duration, cfg, clip.hook, center=plan.layout == "split"),
+        encoding="utf-8",
+    )
     if plan.layout == "crop" and len(plan.keyframes) > 1:
         cmd_name = f"{stem}.cmd"
         tmp_files.append(cmd_name)
@@ -212,20 +309,65 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     encoder = detect_encoder(cfg.encoder)
     tmp_out = work_dir / f"{stem}.tmp.mp4"
     hdr_flt = hdr_to_sdr_filter(info)
-    vfilter = video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt, seg_cmds=seg_cmds)
-    filter_complex = vfilter
+
+    bg_music_path = Path(cfg.bg_music) if cfg.bg_music else None
+    use_bgm = bool(bg_music_path and bg_music_path.is_file() and cfg.bg_music_volume > 0)
+
+    filters: list[str] = []
+    if has_jump_cuts:
+        filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
+                                    seg_cmds=seg_cmds, apply_ass=False, out_label="vpre"))
+        n = len(kept)
+        v_splits = "".join(f"[jcv{i}]" for i in range(n))
+        a_splits = "".join(f"[jca{i}]" for i in range(n))
+        filters.append(f"[vpre]split={n}{v_splits}")
+        filters.append(f"[0:a]asplit={n}{a_splits}")
+        concat_pairs = []
+        for i, (ka, kb) in enumerate(kept):
+            filters.append(f"[jcv{i}]trim=start={ka:.3f}:end={kb:.3f},setpts=PTS-STARTPTS[kv{i}]")
+            filters.append(f"[jca{i}]atrim=start={ka:.3f}:end={kb:.3f},asetpts=PTS-STARTPTS[ka{i}]")
+            concat_pairs.append(f"[kv{i}][ka{i}]")
+        filters.append(f"{''.join(concat_pairs)}concat=n={n}:v=1:a=1[vcut][acut]")
+        filters.append(f"[vcut]ass={ass_name}[v]")
+        speech_in = "[acut]"
+    else:
+        filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
+                                    seg_cmds=seg_cmds, apply_ass=True, out_label="v"))
+        speech_in = "[0:a]"
+
     maps = ["-map", "[v]"]
     audio_args: list[str] = []
+    extra_inputs: list[str] = []
+    if use_bgm:
+        assert bg_music_path is not None
+        extra_inputs = ["-stream_loop", "-1", "-t", f"{out_duration:.3f}", "-i", str(bg_music_path.resolve())]
+
     if info.has_audio:
-        filter_complex += f";[0:a]loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]"
+        if use_bgm:
+            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[sp]")
+            filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f}[bgm_raw]")
+            if cfg.bg_music_ducking:
+                filters.append("[sp]asplit=2[sp_mix][sp_sc]")
+                filters.append("[bgm_raw][sp_sc]sidechaincompress=threshold=0.02:ratio=6:attack=80:release=400[bgm]")
+                filters.append("[sp_mix][bgm]amix=inputs=2:duration=first:normalize=0[a]")
+            else:
+                filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[a]")
+        else:
+            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    elif use_bgm:
+        filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f}[a]")
+        maps += ["-map", "[a]"]
+        audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+
     color_args = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if info.is_hdr else []
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-ss", f"{local_start:.3f}", "-t", f"{duration:.3f}", "-i", str(video.resolve()),
-        "-filter_complex", filter_complex,
+        *extra_inputs,
+        "-filter_complex", ";".join(filters),
         *maps,
         *encoder_args(encoder, cfg.quality, cfg.fps),
         *color_args,
@@ -239,7 +381,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         for name in tmp_files:
             (work_dir / name).unlink(missing_ok=True)
         tmp_out.unlink(missing_ok=True)
-    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s)", out.name, plan.layout, duration,
+    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s%s)", out.name, plan.layout, out_duration,
              plan.face_ratio * 100, encoder, ", HDR->SDR" if info.is_hdr else "",
-             ", sans audio" if not info.has_audio else "")
+             ", sans audio" if not info.has_audio else "",
+             ", jump-cuts" if has_jump_cuts else "")
     return plan

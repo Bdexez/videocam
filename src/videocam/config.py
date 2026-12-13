@@ -115,7 +115,58 @@ class HighlightsConfig(BaseModel):
         return self
 
 
+SUBTITLE_PRESETS: dict[str, dict] = {
+    "default": {},
+    "hormozi": {
+        "size": 88,
+        "bold": True,
+        "uppercase": True,
+        "color": "#FFFFFF",
+        "highlight_color": "#00FF88",
+        "outline_color": "#000000",
+        "outline": 9,
+        "max_words": 2,
+        "max_chars": 18,
+    },
+    "clean": {
+        "size": 72,
+        "bold": True,
+        "uppercase": False,
+        "color": "#FFFFFF",
+        "highlight_color": "#FFD166",
+        "outline_color": "#111111",
+        "outline": 4,
+        "max_words": 4,
+        "max_chars": 26,
+    },
+    "box": {
+        "size": 76,
+        "bold": True,
+        "uppercase": True,
+        "color": "#FFFFFF",
+        "highlight_color": "#00E5FF",
+        "outline_color": "#000000",
+        "outline": 14,
+        "border_style": 3,
+        "max_words": 3,
+        "max_chars": 22,
+    },
+    "neon": {
+        "size": 84,
+        "bold": True,
+        "uppercase": True,
+        "color": "#FFFFFF",
+        "highlight_color": "#FF2E93",
+        "outline_color": "#14002E",
+        "outline": 8,
+        "max_words": 3,
+        "max_chars": 20,
+    },
+}
+
+
 class SubtitleStyle(BaseModel):
+    preset: Literal["default", "hormozi", "clean", "box", "neon"] = "default"
     font: str = "Montserrat"
     size: int = Field(default=82, ge=8)
     bold: bool = True
@@ -124,14 +175,24 @@ class SubtitleStyle(BaseModel):
     highlight_color: str = "#FFE600"
     outline_color: str = "#000000"
     outline: int = Field(default=7, ge=0)
+    border_style: Literal[1, 3] = 1
     max_words: int = Field(default=3, ge=1)
     max_chars: int = Field(default=22, ge=1)
     margin_v: int = Field(default=560, ge=0)
+    safe_zones: bool = True               # respecte les zones sûres UI TikTok / Reels / Shorts
 
     @field_validator("color", "highlight_color", "outline_color")
     @classmethod
     def _validate_color(cls, value: str) -> str:
         return _check_hex_color(value)
+
+    @model_validator(mode="after")
+    def _apply_preset(self) -> "SubtitleStyle":
+        defaults = SUBTITLE_PRESETS.get(self.preset) or {}
+        for key, val in defaults.items():
+            if key not in self.model_fields_set:
+                setattr(self, key, val)
+        return self
 
 
 class RenderConfig(BaseModel):
@@ -149,6 +210,19 @@ class RenderConfig(BaseModel):
     hook_seconds: float = Field(default=3.0, ge=0.0)
     face_sample_fps: float = Field(default=3.0, gt=0.0)
     workers: int = Field(default=2, ge=1)
+    # Suppression douce des longs silences internes (jump-cuts courts)
+    trim_silences: bool = False
+    silence_threshold_db: float = Field(default=-35.0, ge=-80.0, le=0.0)
+    min_silence_s: float = Field(default=0.8, ge=0.2)
+    silence_keep_s: float = Field(default=0.25, ge=0.05)
+    # Filigrane / branding discret (renforce l'originalité éditoriale)
+    watermark_text: str | None = None
+    watermark_opacity: float = Field(default=0.35, ge=0.05, le=1.0)
+    watermark_position: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_right"
+    # Piste musicale de fond optionnelle avec ducking automatique sous la voix
+    bg_music: str | None = None
+    bg_music_volume: float = Field(default=0.12, ge=0.0, le=1.0)
+    bg_music_ducking: bool = True
 
 
 class ShipperConfig(BaseModel):

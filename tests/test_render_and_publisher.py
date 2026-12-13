@@ -137,6 +137,57 @@ def test_render_hdr_converts_to_sdr(tmp_path, monkeypatch):
 
 
 @needs_ffmpeg
+def test_render_jump_cuts_watermark_and_bg_music_ducking(tmp_path, monkeypatch):
+    from videocam import render
+    from videocam.config import SubtitleStyle
+
+    # Vidéo 6 s : son [0-2s], silence [2-4s], son [4-6s]
+    src = tmp_path / "with_silence.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=6",
+        "-f", "lavfi", "-i", "sine=frequency=440:d=2",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=2",
+        "-f", "lavfi", "-i", "sine=frequency=660:d=2",
+        "-filter_complex", "[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
+                           "[3:a]aresample=48000,aformat=channel_layouts=stereo[a3];"
+                           "[a1][2:a][a3]concat=n=3:v=0:a=1[a]",
+        "-map", "0:v", "-map", "[a]",
+        "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src),
+    ], check=True)
+    bgm = tmp_path / "bgm.m4a"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "sine=frequency=220:d=2",
+        "-c:a", "aac", str(bgm),
+    ], check=True)
+
+    monkeypatch.setattr(render, "ensure_face_model", lambda d: None)
+    words = [Word(0.2, 0.8, "Début"), Word(4.5, 5.2, "Reprise")]
+    clip = Clip(0.0, 6.0, "Rhythmic", "Hook", "", [], 90, "")
+    out = tmp_path / "styled.mp4"
+    cfg = RenderConfig(
+        layout="blur",
+        encoder="x264",
+        subtitles=SubtitleStyle(preset="hormozi"),
+        trim_silences=True,
+        min_silence_s=0.8,
+        silence_keep_s=0.3,
+        watermark_text="@videocam",
+        bg_music=str(bgm),
+        bg_music_volume=0.15,
+        bg_music_ducking=True,
+    )
+    render.render_clip(src, clip, words, out, cfg, tmp_path / "work", tmp_path / "models")
+    info = _probe(out)
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == (1080, 1920)
+    assert any(s["codec_type"] == "audio" for s in info["streams"])
+    dur = float(info["format"]["duration"])
+    assert 3.8 <= dur <= 4.8  # le silence interne de 2 s a été raccourci à ~0.3 s
+
+
+@needs_ffmpeg
 def test_render_from_section_with_offset(source_video, tmp_path, monkeypatch):
     """Une section [4 s, 11 s] téléchargée seule : le clip 5-8 s doit en sortir avec la bonne durée."""
     from videocam import render
