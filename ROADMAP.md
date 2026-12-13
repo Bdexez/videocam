@@ -37,3 +37,17 @@ Légende : [x] fait · [ ] à faire
 - [x] contre-pression : le worker ralentit quand la file du VPS dépasse N jours
 - [x] `videocam status` depuis le PC, service systemd du worker, `.env.example`
 - [x] README à jour
+
+## 6. À faire de ton côté (impossible à automatiser dans le code)
+- [ ] créer les apps développeur : Google Cloud (OAuth « Application Web »), TikTok for Developers
+      (Content Posting API), Meta (Instagram API with Instagram Login)
+- [ ] remplir le `.env` du VPS et déclarer tes comptes dans `publisher.yaml`
+- [ ] connecter chaque compte : `https://<vps>/oauth/<compte>/start?key=<VIDEOCAM_TOKEN>`
+- [ ] demander l'audit TikTok (sinon publications privées uniquement) et l'audit / extension de quota YouTube
+- [ ] vérifier les droits sur les sources (tes vidéos, programmes de clipping, autorisations écrites)
+
+## Validé
+- 28 tests automatiques (rendu ffmpeg réel crop/split/flou, sections, pipeline local, publisher, migration)
+- téléchargement réel par sections sur YouTube + rendu NVENC 1080x1920 exact à l'image près
+- service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /oauth
+- non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes)
