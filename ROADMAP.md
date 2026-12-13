@@ -45,17 +45,29 @@ Légende : [x] fait · [ ] à faire
 - [ ] créer les apps développeur : Google Cloud (OAuth « Application Web »), TikTok for Developers
       (Content Posting API), Meta (Instagram API with Instagram Login)
 - [ ] remplir le `.env` du VPS et déclarer tes comptes dans `publisher.yaml`
-- [ ] connecter chaque compte : `https://<vps>/oauth/<compte>/start?key=<VIDEOCAM_TOKEN>`
+- [ ] connecter chaque compte via `https://<vps>/dashboard` (cookie de session avec `VIDEOCAM_TOKEN`) puis `https://<vps>/oauth/<compte>/start`
 - [ ] demander l'audit TikTok (sinon publications privées uniquement) et l'audit / extension de quota YouTube
 - [ ] vérifier les droits sur les sources (tes vidéos, programmes de clipping, autorisations écrites)
 
 ## Validé
-- 35 tests automatiques (rendu ffmpeg réel crop/split/flou, sections, pipeline local, publisher, migration)
+- 60 tests automatiques (sécurité publisher, concurrence SQLite, arrêt propre, rendu ffmpeg réel crop/split/dynamique/flou/sans audio/HDR→SDR/jump-cuts/musique avec ducking, chunking longues vidéos, validation humaine `pending_review`, notifications webhooks, analytics, `videocam preview`, migration)
 - téléchargement réel par sections sur YouTube + rendu NVENC 1080x1920 exact à l'image près
-- service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /oauth
+- service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /api/analytics, /login, /dashboard, /oauth
 - non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes)
 
 ## 7. Raccourcir la mise en route (ajouté après revue)
 - [x] vérification réelle des comptes connectés sans rien publier (`videocam check`, `/api/check`)
 - [x] assistant `videocam setup` : génère `.env`, `config.yaml`, `publisher.yaml` et les liens de connexion
 - [x] script d'installation du VPS (`deploy/install-vps.sh`)
+
+## 8. Durcissement, qualité éditoriale et exploitation (P0 → P1 → P2)
+- [x] P0.1 : authentification par cookie de session (`HttpOnly`, `Secure`, `SameSite=Lax`), URLs `/media` signées temporaires, validation/plafond `POST /api/clips`, chiffrement optionnel des jetons OAuth au repos (`VIDEOCAM_TOKENS_KEY`)
+- [x] P0.2 : verrous complets `WorkerDB`, `PRAGMA busy_timeout=5000`, arrêt propre (`SIGTERM`/`SIGINT` + attente uploads en cours), nettoyage des sections partielles
+- [x] P0.3 : passage de `src_size` à `track_faces`, vidéos sans audio, conversion HDR → SDR, invalidation cache Whisper par modèle/langue, validation Pydantic stricte, vérifications police & espace disque dans `videocam doctor`
+- [x] P1.4 : suivi intelligent de l'interlocuteur actif (mouvement zone bouche) et transitions dynamiques `crop`/`split`
+- [x] P1.5 : fenêtres glissantes avec recouvrement pour longues vidéos, Prompt Caching Anthropic, suivi tokens/coûts dans `state.db`, interface abstraite `HighlightProvider`
+- [x] P1.6 : presets sous-titres & accroches, safe zones UI TikTok/Reels/Shorts, suppression douce des silences (jump-cuts), filigrane discret, musique de fond avec ducking audio
+- [x] P1.7 : mode validation humaine (`require_approval` / `pending_review`) et dashboard interactif (lecteur `<video>`, édition rapide, filtres, actions directes)
+- [x] P2.8 : notifications webhooks (Discord / Telegram / JSON) avec anti-spam & résumé quotidien, commande `videocam preview`
+- [x] P2.9 : boucle analytique (`metrics` dans `publisher.db`, récupération YouTube/TikTok/Instagram, `/api/analytics` et affichage dashboard)
+- [x] P2.10 : configuration `ruff` + `mypy` dans `pyproject.toml`, workflow GitHub Actions CI et suite de tests étendue

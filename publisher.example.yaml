@@ -1,16 +1,34 @@
 # Config du publisher (VPS). Copie en publisher.yaml.
 # Secrets dans l'environnement (.env, voir .env.example) :
-#   VIDEOCAM_TOKEN, YOUTUBE_CLIENT_ID/SECRET, TIKTOK_CLIENT_KEY/SECRET, INSTAGRAM_APP_ID/SECRET
-# Chaque compte se connecte en ouvrant : https://<vps>/oauth/<nom du compte>/start?key=<VIDEOCAM_TOKEN>
+#   VIDEOCAM_TOKEN, VIDEOCAM_TOKENS_KEY (optionnel), YOUTUBE_CLIENT_ID/SECRET,
+#   TIKTOK_CLIENT_KEY/SECRET, INSTAGRAM_APP_ID/SECRET
+# Tableau de bord : https://<vps>/dashboard (connexion par session avec VIDEOCAM_TOKEN)
 
 data_dir: ./publisher-data
-public_base_url: https://clips.mondomaine.fr   # HTTPS obligatoire (Instagram télécharge les vidéos ici)
+public_base_url: https://clips.mondomaine.fr   # HTTPS obligatoire (Instagram télécharge les vidéos via URL signée)
 timezone: Europe/Paris
 poll_seconds: 30
 max_attempts: 5
 credit_source: true
 freshness_half_life_hours: 48     # un clip de 48 h compte moitié moins qu'un clip neuf de même score
 one_account_per_platform: true    # un clip ne part que sur un compte par plateforme (pas de doublons)
+require_approval: false           # true = file `pending_review` avant publication (utile pour audit TikTok)
+max_upload_mb: 512                # taille maximale acceptée sur POST /api/clips
+media_url_ttl_seconds: 3600       # expiration des URLs signées /media/<fichier>
+
+notifications:
+  # discord_webhook_url: https://discord.com/api/webhooks/...
+  # telegram_chat_id: "123456789" # nécessite TELEGRAM_BOT_TOKEN dans .env
+  # webhook_url: https://...      # webhook JSON générique
+  notify_on_pause: true
+  notify_on_failure: true
+  notify_on_empty_queue: true
+  daily_summary_hour: null        # ex. 21 pour un résumé quotidien à 21h
+
+analytics:
+  enabled: false                  # true = collecte périodique vues/likes/commentaires
+  interval_hours: 6
+  lookback_days: 30
 
 accounts:
   - name: yt-main

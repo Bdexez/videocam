@@ -82,7 +82,7 @@ sudo bash deploy/install-vps.sh clips.mondomaine.fr
 
 ## 7. Connexion des comptes et vérification
 
-1. Ouvre `https://<vps>/dashboard?key=<VIDEOCAM_TOKEN>` : chaque compte non connecté a un lien
+1. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_TOKEN` : chaque compte non connecté a un lien
    « connecter ». Ouvre-le dans un navigateur connecté au **bon** compte et accepte.
 2. La page de retour vérifie aussitôt le compte (nom, droits, quota) sans rien publier.
 3. Depuis le PC : `videocam check` refait la vérification pour tous les comptes.

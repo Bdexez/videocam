@@ -217,3 +217,17 @@ def test_doctor_checks_font_and_disk_space(tmp_path):
     assert "espace disque libre" in res.output
     assert "police sous-titres (Montserrat)" in res.output
 
+
+def test_example_configs_validate_cleanly():
+    from pathlib import Path
+
+    from videocam.config import load_publisher_config, load_worker_config
+
+    root = Path(__file__).parent.parent
+    w = load_worker_config(root / "config.example.yaml")
+    p = load_publisher_config(root / "publisher.example.yaml")
+    assert w.highlights.prompt_caching is True
+    assert w.render.subtitles.safe_zones is True
+    assert len(p.accounts) == 3
+
+

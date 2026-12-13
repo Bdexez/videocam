@@ -32,11 +32,17 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
 
 - Claude reçoit la transcription **phrase par phrase** avec les horodatages et la heatmap « moments les
   plus revus » de YouTube : les bornes tombent sur de vraies phrases, recalées ensuite sur les mots ;
+- vidéos très longues (> 45 min) découpées automatiquement en **fenêtres glissantes avec recouvrement** +
+  **Prompt Caching** Anthropic et suivi de la consommation/coût dans `state.db` ;
 - nombre de clips proportionnel à la durée (`minutes_per_clip`), filtrés par score (`min_score`) ;
 - ligne éditoriale globale et par source (`extra_instructions`) ;
-- mise en page automatique : suivi du visage, **split haut/bas** quand deux personnes se font face
-  (format podcast), sinon vidéo entière sur fond flouté ;
-- côté VPS, le meilleur clip disponible part à chaque créneau, et les clips trop vieux expirent.
+- mise en page automatique : suivi de l'**interlocuteur actif** (mouvement zone bouche/visage),
+  **split haut/bas** et **transitions dynamiques crop/split** au sein d'un même clip, sinon fond flouté ;
+- conversion **HDR → SDR** automatique, gestion des vidéos sans piste audio, presets de sous-titres
+  (`default`, `hormozi`, `clean`, `box`, `neon`) dans les *safe zones* UI, jump-cuts doux optionnels,
+  filigrane discret et musique de fond avec *ducking* audio ;
+- côté VPS, le meilleur clip disponible part à chaque créneau, mode optionnel de **validation humaine**
+  (`require_approval` / `pending_review`), alerting webhooks (Discord/Telegram/JSON) et suivi **analytics**.
 
 > Première installation : suis le guide pas à pas [docs/MISE_EN_ROUTE.md](docs/MISE_EN_ROUTE.md)
 > (serveur, apps YouTube/TikTok/Instagram, clé Anthropic, connexion des comptes).
@@ -52,9 +58,10 @@ JavaScript de YouTube), pilote NVIDIA + CUDA 12 / cuDNN 9 pour la transcription 
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[worker]"
 videocam setup                              # assistant : .env, config.yaml, publisher.yaml, liens
-videocam doctor                             # ffmpeg, GPU, NVENC, clés, VPS joignable
-videocam process "https://www.youtube.com/watch?v=..."   # test (URL ou fichier local)
-videocam run                                # mode automatique
+videocam doctor                             # ffmpeg, GPU, NVENC, police, disque, clés, VPS joignable
+videocam preview "https://www.youtube.com/watch?v=..."   # aperçu rapide en local sans envoyer au VPS
+videocam process "https://www.youtube.com/watch?v=..."   # traite une vidéo (URL ou fichier local)
+videocam run                                # mode automatique (arrêt propre SIGTERM/SIGINT)
 ```
 
 Pour qu'il tourne en permanence : `deploy/videocam-worker.service` (service systemd utilisateur).
@@ -85,10 +92,10 @@ derrière `deploy/Caddyfile` et `deploy/videocam-publisher.service`.
 | Instagram | App Meta avec « Instagram API with Instagram Login » ; comptes pro (Créateur ou Entreprise) | `https://<vps>/oauth/instagram/callback` |
 
 2. Mets les identifiants dans le `.env` du VPS et déclare chaque compte dans `publisher.yaml` (`accounts`).
-3. Pour chaque compte, ouvre `https://<vps>/oauth/<nom du compte>/start?key=<VIDEOCAM_TOKEN>` dans un
-   navigateur où tu es connecté au bon compte, et accepte. Le jeton est stocké sur le VPS et renouvelé
-   automatiquement. Le tableau de bord `https://<vps>/dashboard?key=<VIDEOCAM_TOKEN>` affiche un lien
-   « connecter » pour chaque compte qui ne l'est pas encore.
+3. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_TOKEN` (session cookie `HttpOnly`,
+   `Secure`, `SameSite=Lax` — le jeton ne passe jamais dans l'URL). Le tableau de bord affiche un lien
+   « connecter » (`https://<vps>/oauth/<nom du compte>/start`) pour chaque compte. Les jetons OAuth
+   peuvent être chiffrés au repos en définissant `VIDEOCAM_TOKENS_KEY` dans `.env`.
 
 `videocam check` (depuis le PC) interroge ensuite chaque plateforme **sans rien publier** et confirme,
 compte par compte, que la connexion est utilisable (nom du compte, niveaux de confidentialité permis,
@@ -142,15 +149,19 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 
 | Méthode | Chemin | Rôle |
 |---|---|---|
-| POST | `/api/clips` | réception d'un clip (multipart `file` + `meta`) |
+| POST | `/api/clips` | réception d'un clip (multipart `file` MP4 validé + `meta`, taille plafonnée) |
+| PATCH | `/api/clips/{id}` | édition rapide titre, hook, description, hashtags |
 | GET | `/api/status` | comptes, files, créneaux, stock minimal (`backlog_days`) |
 | GET | `/api/check` | vérifie chaque compte auprès de sa plateforme, sans publier |
-| GET | `/api/jobs?status=&account=` | historique et file |
-| POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job en échec · retirer un job de la file |
-| POST | `/api/accounts/{nom}/resume` | lever la pause d'un compte |
-| GET | `/dashboard?key=…` | tableau de bord HTML |
+| GET | `/api/jobs?status=&account=` | historique, file et clips en `pending_review` |
+| POST | `/api/jobs/{id}/approve` · `/reject` · `/publish-now` | validation humaine et publication immédiate |
+| POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job · retirer un job de la file |
+| POST | `/api/accounts/{nom}/resume` · `/check` | lever la pause d'un compte · vérifier la connexion |
+| GET / POST | `/api/analytics` · `/api/analytics/refresh` | métriques vues/likes/commentaires et corrélation par score |
+| GET | `/media/{fichier}?exp=&sig=` | téléchargement sécurisé par URL signée temporaire (Instagram) ou session |
+| GET / POST | `/login` · `/logout` · `/dashboard` | connexion par cookie de session et tableau de bord interactif |
 
-Toutes les routes `/api` demandent `Authorization: Bearer <VIDEOCAM_TOKEN>`.
+Toutes les routes `/api` demandent `Authorization: Bearer <VIDEOCAM_TOKEN>` (ou un cookie de session valide).
 
 ## Tests
 

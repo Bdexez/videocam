@@ -34,9 +34,14 @@ transcribe:
   batch_size: 16
 
 highlights:
+  provider: anthropic             # provider LLM (interface extensible)
   model: claude-sonnet-5-5
   effort: high                    # low | medium | high | xhigh | max
   fallbacks: true                 # repli côté serveur sur un autre modèle si la requête est refusée
+  prompt_caching: true            # Prompt Caching Anthropic (réduit le coût sur vidéos longues)
+  chunk_threshold_minutes: 45     # au-delà, découpage par fenêtres glissantes avec recouvrement
+  chunk_window_minutes: 30
+  chunk_overlap_minutes: 3
   max_clips: 8                    # plafond par vidéo
   minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
   min_score: 70
@@ -45,18 +50,26 @@ highlights:
   extra_instructions: ""          # ta ligne éditoriale, ex. « privilégie l'humour et les punchlines »
 
 render:
-  layout: auto                    # auto (visage / split 2 personnes / flou) | crop | split | blur
+  layout: auto                    # auto (interlocuteur actif / split dynamique / flou) | crop | split | blur
   allow_split: true
   encoder: auto                   # nvenc si dispo, sinon x264
   quality: 20
   workers: 2                      # clips rendus en parallèle
   hook_overlay: true
+  trim_silences: false            # suppression douce des longs silences internes (jump-cuts courts)
+  # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres
+  # watermark_opacity: 0.35
+  # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix
+  # bg_music_volume: 0.12
+  # bg_music_ducking: true
   subtitles:
+    preset: default               # default | hormozi | clean | box | neon
     font: Montserrat
     size: 82
     uppercase: true
     highlight_color: "#FFE600"
     max_words: 3
+    safe_zones: true              # respecte les zones sûres UI TikTok / Reels / Shorts
 
 shipper:
   vps_url: https://clips.mondomaine.fr
