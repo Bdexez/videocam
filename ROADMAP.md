@@ -84,7 +84,8 @@ Légende : [x] fait · [ ] à faire
 
 ## 10. Chaîne vidéo : précision, qualité, temps (lots 0, A, B, C, D)
 - [x] Lot 0 : chronos par étape dans state.db (`videocam status`) et `videocam bench` (docs/BENCH.md)
-- [ ] Lot A : découpage précis
+- [x] Lot A1 : coupes précises (point calme, plans, réaction, micro-fondus, garde-fous des jump-cuts)
+- [ ] Lot A2 : alignement forcé, hallucinations, signaux audio pour le LLM, cold open / 2 segments
 - [ ] Lot B : cadrage
 - [ ] Lot C : performance
 - [ ] Lot D : contrôle qualité automatique

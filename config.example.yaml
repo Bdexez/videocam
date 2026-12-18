@@ -75,6 +75,16 @@ render:
   #   fr: [euh, heu, hum, bah]
   #   en: [um, uh, erm]
   diarization: false              # qui parle (pyannote.audio) pour cadrer le bon visage : pip install -e ".[diarize]"
+  cut_refine: true                # coupes précises : pré/post-roll, point calme ±150 ms, plans, jamais dans un mot
+  pre_roll_s: 0.08
+  post_roll_s: 0.25
+  scene_snap_s: 0.4               # plan à moins de 0,4 s du bord : la coupe tombe dessus (ou image figée)
+  reaction_max_s: 0               # rires / applaudissements gardés après la chute (s, 0 = non)
+  audio_fade_ms: 20               # micro-fondus début/fin (pas de clic)
+  jump_cut_fade_ms: 15            # fondu à chaque jump-cut
+  jump_min_keep_s: 0.3            # garde-fous : morceau gardé minimal, part coupée maximale, accroche protégée
+  jump_max_cut_ratio: 0.35
+  jump_protect_hook: true
   # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres
   # watermark_opacity: 0.35
   # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix

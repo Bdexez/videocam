@@ -54,6 +54,10 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
   d'un même clip, sinon fond flouté ; **changements de plan détectés** (score de scène ffmpeg) : recadrage
   net sur la coupe, suivi réinitialisé, bascules crop/split calées sur les coupes ; **diarisation** audio
   optionnelle (`render.diarization`, pyannote) pour savoir qui parle ;
+- **coupes précises** (`render.cut_refine`) : pré/post-roll, coupe au point le plus calme à ±150 ms de la
+  frontière du mot (énergie RMS par 10 ms), jamais dans un mot ; un changement de plan à moins de 0,4 s du
+  bord devient la coupe (ou la première image du bon plan est figée si un mot est à cheval) ; réaction
+  (rires, applaudissements) gardée en option ; micro-fondus audio au bord et à chaque jump-cut ;
 - **jump-cuts calculés sur les mots Whisper** (trous entre les mots, pas le niveau sonore) et suppression
   optionnelle des mots de remplissage (« euh », « um »...) par langue, sous-titres recalés ;
 - conversion **HDR → SDR** automatique, gestion des vidéos sans piste audio, presets de sous-titres
@@ -214,6 +218,7 @@ src/videocam/
   timing.py        chronométrage des étapes (table `timings` de state.db, `videocam status`)
   reframe.py       suivi de visage YuNet via ffmpeg, changements de plan, plan de recadrage, split 2 intervenants
   diarize.py       diarisation optionnelle (pyannote) : quel visage parle
+  cutpoints.py     coupes précises : énergie RMS, point calme, plans, réaction, garde-fous des jump-cuts
   subtitles.py     sous-titres ASS « mot actif » + accroche
   render.py        rendu ffmpeg une passe, NVENC/x264
   pipeline.py      orchestration, rendu parallèle, contre-pression, boucle automatique

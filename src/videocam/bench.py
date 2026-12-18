@@ -259,6 +259,7 @@ def format_table(report: dict, markdown: bool = False) -> str:
 
 COMPARE = [("total s", "total_s", "{:.2f}"), ("×temps réel", "realtime", "{:.2f}"), ("Mo", "size_mb", "{:.2f}"),
            ("clic ×", "quality.click_ratio", "{:.1f}"), ("plan au bord", "quality.edge_cuts", "{}"),
+           ("Δ A/V s", "quality.av_offset", "{:.3f}"),
            ("LUFS", "quality.lufs", "{:.1f}"), ("pic dBTP", "quality.true_peak", "{:.1f}")]
 
 

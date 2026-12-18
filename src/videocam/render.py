@@ -11,11 +11,12 @@ import math
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
 from .config import PlatformLimits, RenderConfig
+from .cutpoints import guard_jump_cuts, refine_bounds, rms_envelope
 from .models import Clip, Word
 from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
 from .subtitles import build_ass, clip_words
@@ -230,9 +231,33 @@ def remap_words(words: list[Word], kept: list[tuple[float, float]]) -> list[Word
     return out
 
 
+def hold_filter(head_s: float, tail_s: float, duration: float) -> str:
+    """Fige la première image après `head_s` (et la dernière avant `duration - tail_s`) : aucune image de
+    l'autre plan au bord du clip, durée inchangée."""
+    if head_s <= 0 and tail_s <= 0:
+        return ""
+    trim = [f"start={head_s:.3f}"] if head_s > 0 else []
+    if tail_s > 0:
+        trim.append(f"end={duration - tail_s:.3f}")
+    pad = []
+    if head_s > 0:
+        pad.append(f"start_duration={head_s:.3f}:start_mode=clone")
+    if tail_s > 0:
+        pad.append(f"stop_duration={tail_s:.3f}:stop_mode=clone")
+    return f",trim={':'.join(trim)},setpts=PTS-STARTPTS,tpad={':'.join(pad)}"
+
+
+def edge_fades(fade_ms: int, duration: float) -> str:
+    """Micro-fondus audio au début et à la fin du clip (évite le clic d'une coupe en plein son)."""
+    f = fade_ms / 1000.0
+    if f <= 0 or duration <= 2 * f:
+        return "anull"
+    return f"afade=t=in:st=0:d={f:.3f},afade=t=out:st={duration - f:.3f}:d={f:.3f}"
+
+
 def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None,
                  hdr_filter: str = "", seg_cmds: dict[int, str] | None = None,
-                 apply_ass: bool = True, out_label: str = "v") -> str:
+                 apply_ass: bool = True, out_label: str = "v", hold: str = "") -> str:
     W, H, fps = cfg.width, cfg.height, cfg.fps
     prefix = f"[0:v]{hdr_filter}[src];" if hdr_filter else ""
     vin = "[src]" if hdr_filter else "[0:v]"
@@ -285,7 +310,7 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
                  f"[fgsrc]scale={W}:-2:flags=lanczos[fg];"
                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{H // 16},setsar=1")
     ass_part = f",ass={ass_name}" if apply_ass else ""
-    return f"{prefix}{chain},fps={fps}{ass_part}[{out_label}]"
+    return f"{prefix}{chain}{hold},fps={fps}{ass_part}[{out_label}]"
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
@@ -304,6 +329,35 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     duration = clip.end - clip.start
     local_start = max(0.0, clip.start - offset)
 
+    # Coupes précises (Lot A) : point calme, plans, réaction ; une analyse audio et une analyse des plans
+    # sur une fenêtre élargie, réutilisée ensuite par le suivi de visage
+    head_hold = tail_hold = 0.0
+    ext_cuts: list[float] | None = None
+    if cfg.cut_refine:
+        ext_a = max(0.0, local_start - 0.6)
+        ext_len = local_start + duration + cfg.reaction_max_s + 0.6 - ext_a
+        env = None
+        if info.has_audio and (cfg.quiet_cut_window_s > 0 or cfg.reaction_max_s > 0):
+            with maybe_stage(timings, "audio_analysis"):
+                env = rms_envelope(video, ext_a, ext_len)
+        if cfg.scene_snap_s > 0 or cfg.scene_detection:
+            with maybe_stage(timings, "scene_detection"):
+                ext_cuts = [round(ext_a + c, 3) for c in detect_scene_cuts(video, ext_a, ext_len, cfg.scene_threshold)]
+        local_words = [Word(w.start - offset, w.end - offset, w.text) for w in words
+                       if w.end - offset > ext_a - 5 and w.start - offset < ext_a + ext_len + 5]
+        b = refine_bounds(local_start, local_start + duration, local_words, env=env,
+                          scene_cuts=ext_cuts if cfg.scene_snap_s > 0 else None, pre_roll_s=cfg.pre_roll_s,
+                          post_roll_s=cfg.post_roll_s, quiet_window_s=cfg.quiet_cut_window_s,
+                          scene_snap_s=cfg.scene_snap_s, reaction_max_s=cfg.reaction_max_s,
+                          reaction_threshold_db=cfg.reaction_threshold_db)
+        if b.notes:
+            log.info("coupes de %s : %.2f→%.2f s, %.2f→%.2f s (%s)", out.name, local_start, b.start,
+                     local_start + duration, b.end, ", ".join(b.notes))
+        local_start = b.start
+        duration = round(round((b.end - b.start) * cfg.fps) / cfg.fps, 4)  # durée = nombre entier d'images
+        clip = replace(clip, start=b.start + offset, end=b.start + duration + offset)
+        head_hold, tail_hold = b.head_hold, b.tail_hold
+
     if cfg.layout == "blur":
         samples = []
     else:
@@ -313,8 +367,11 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
                                   src_size=(src_w, src_h))
     cuts: list[float] = []
     if samples and cfg.scene_detection:
-        with maybe_stage(timings, "scene_detection"):
-            cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
+        if ext_cuts is not None:  # déjà analysés pour les coupes : on réutilise
+            cuts = [round(c - local_start, 3) for c in ext_cuts if 0.2 < c - local_start < duration - 0.2]
+        else:
+            with maybe_stage(timings, "scene_detection"):
+                cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
     reset_activity_at_cuts(samples, cuts)
     speaker_targets = None
     if cfg.diarization and samples and info.has_audio:
@@ -334,6 +391,7 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     fillers = {normalize_word(f) for f in cfg.filler_words.get(lang, [])} if cfg.remove_fillers else set()
     if (cfg.trim_silences or fillers) and info.has_audio:
         min_gap = cfg.min_silence_s if cfg.trim_silences else math.inf
+        all_words = c_words
         if cfg.jump_cut_source == "words" and c_words:
             kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
         elif cfg.trim_silences:
@@ -341,6 +399,19 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
                 silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db,
                                            cfg.min_silence_s)
             kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+        protect = cfg.hook_seconds if cfg.jump_protect_hook and cfg.hook_overlay and clip.hook else 0.0
+        guarded = guard_jump_cuts(kept, duration, min_keep_s=cfg.jump_min_keep_s,
+                                  max_cut_ratio=cfg.jump_max_cut_ratio, protect_until=protect)
+        if guarded != kept and fillers:  # un mot de remplissage resté dans l'audio garde son sous-titre
+            removed = [(a1, b0) for (_, a1), (b0, _) in zip(guarded, guarded[1:])]
+
+            def cut_out(w: Word) -> bool:
+                return any(a <= w.start and w.end <= b for a, b in removed)
+
+            c_words = [w for w in all_words if not (normalize_word(w.text) in fillers and cut_out(w))]
+        kept = guarded
+    if len(kept) > 1:  # bornes sur la grille des images : audio et vidéo gardent exactement la même durée
+        kept = [(round(round(a * cfg.fps) / cfg.fps, 4), round(round(b * cfg.fps) / cfg.fps, 4)) for a, b in kept]
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
 
@@ -377,9 +448,11 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     use_bgm = bool(bg_music_path and bg_music_path.is_file() and cfg.bg_music_volume > 0)
 
     filters: list[str] = []
+    hold = hold_filter(head_hold, tail_hold, duration)
+    jf = cfg.jump_cut_fade_ms / 1000.0
     if has_jump_cuts:
         filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
-                                    seg_cmds=seg_cmds, apply_ass=False, out_label="vpre"))
+                                    seg_cmds=seg_cmds, apply_ass=False, out_label="vpre", hold=hold))
         n = len(kept)
         v_splits = "".join(f"[jcv{i}]" for i in range(n))
         a_splits = "".join(f"[jca{i}]" for i in range(n))
@@ -388,14 +461,16 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         concat_pairs = []
         for i, (ka, kb) in enumerate(kept):
             filters.append(f"[jcv{i}]trim=start={ka:.3f}:end={kb:.3f},setpts=PTS-STARTPTS[kv{i}]")
-            filters.append(f"[jca{i}]atrim=start={ka:.3f}:end={kb:.3f},asetpts=PTS-STARTPTS[ka{i}]")
+            fades = (f",afade=t=in:d={jf:.3f},afade=t=out:st={max(0.0, kb - ka - jf):.3f}:d={jf:.3f}"
+                     if jf > 0 and kb - ka > 2 * jf else "")
+            filters.append(f"[jca{i}]atrim=start={ka:.3f}:end={kb:.3f},asetpts=PTS-STARTPTS{fades}[ka{i}]")
             concat_pairs.append(f"[kv{i}][ka{i}]")
         filters.append(f"{''.join(concat_pairs)}concat=n={n}:v=1:a=1[vcut][acut]")
         filters.append(f"[vcut]ass={ass_name}[v]")
         speech_in = "[acut]"
     else:
         filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
-                                    seg_cmds=seg_cmds, apply_ass=True, out_label="v"))
+                                    seg_cmds=seg_cmds, apply_ass=True, out_label="v", hold=hold))
         speech_in = "[0:a]"
 
     maps = ["-map", "[v]"]
@@ -412,15 +487,18 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
             if cfg.bg_music_ducking:
                 filters.append("[sp]asplit=2[sp_mix][sp_sc]")
                 filters.append("[bgm_raw][sp_sc]sidechaincompress=threshold=0.02:ratio=6:attack=80:release=400[bgm]")
-                filters.append("[sp_mix][bgm]amix=inputs=2:duration=first:normalize=0[a]")
+                filters.append("[sp_mix][bgm]amix=inputs=2:duration=first:normalize=0[araw]")
             else:
-                filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[a]")
+                filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[araw]")
         else:
-            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]")
+            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[araw]")
+        # loudnorm rallonge un peu sa sortie : l'audio est borné à la durée exacte du clip
+        filters.append(f"[araw]{edge_fades(cfg.audio_fade_ms, out_duration)},atrim=end={out_duration:.3f}[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
     elif use_bgm:
-        filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f}[a]")
+        filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f},"
+                       f"{edge_fades(cfg.audio_fade_ms, out_duration)}[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
 

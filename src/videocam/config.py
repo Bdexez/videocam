@@ -313,6 +313,19 @@ class RenderConfig(BaseModel):
     silence_keep_s: float = Field(default=0.25, ge=0.05)
     remove_fillers: bool = False          # coupe les mots de remplissage (« euh », « um »...) de `filler_words`
     filler_words: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_FILLERS.items()})
+    # Coupes précises au rendu (Lot A) : pré/post-roll, point le plus calme, plans, réaction
+    cut_refine: bool = True                                      # bench : plus d'image d'un autre plan au bord
+    pre_roll_s: float = Field(default=0.08, ge=0.0, le=1.0)      # avant le premier mot
+    post_roll_s: float = Field(default=0.25, ge=0.0, le=2.0)     # après le dernier mot (ou la réaction)
+    quiet_cut_window_s: float = Field(default=0.15, ge=0.0, le=0.5)  # recherche du point calme à ±150 ms
+    scene_snap_s: float = Field(default=0.4, ge=0.0, le=2.0)     # plan à moins de 0,4 s du bord : coupe dessus
+    reaction_max_s: float = Field(default=0.0, ge=0.0, le=10.0)  # rires/applaudissements gardés après la chute
+    reaction_threshold_db: float = Field(default=-15.0, ge=-40.0, le=0.0)  # « fort » = parole - 15 dB
+    audio_fade_ms: int = Field(default=20, ge=0, le=200)         # fondu au début et à la fin du clip
+    jump_cut_fade_ms: int = Field(default=15, ge=0, le=100)      # fondu à chaque jump-cut (bench : clic ×10 → ×1)
+    jump_min_keep_s: float = Field(default=0.3, ge=0.0)          # garde-fous des jump-cuts
+    jump_max_cut_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
+    jump_protect_hook: bool = True                               # aucune coupe pendant l'accroche
     # Diarisation audio pour choisir l'intervenant actif (extra `diarize` : pyannote.audio, jeton Hugging Face)
     diarization: bool = False
     diarization_model: str = "pyannote/speaker-diarization-3.1"

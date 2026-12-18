@@ -172,6 +172,7 @@ def test_render_jump_cuts_watermark_and_bg_music_ducking(tmp_path, monkeypatch):
         subtitles=SubtitleStyle(preset="hormozi"),
         trim_silences=True,
         jump_cut_source="silence",    # la piste test est un bip sans paroles : on teste ici silencedetect
+        jump_protect_hook=False,      # le silence (2-4 s) tombe pendant l'accroche, protégée par défaut
         min_silence_s=0.8,
         silence_keep_s=0.3,
         watermark_text="@videocam",

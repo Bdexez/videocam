@@ -146,7 +146,8 @@ def test_render_word_jump_cuts_and_fillers(tmp_path, monkeypatch):
     captured = []
     real_build = render.build_ass
     monkeypatch.setattr(render, "build_ass", lambda w, *a, **k: captured.append([x.text for x in w]) or real_build(w, *a, **k))
-    cfg = RenderConfig(layout="blur", encoder="x264", trim_silences=True, remove_fillers=True)
+    cfg = RenderConfig(layout="blur", encoder="x264", trim_silences=True, remove_fillers=True,
+                       jump_max_cut_ratio=1.0)   # ce clip synthétique coupe 43 % de sa durée
     out = tmp_path / "cut.mp4"
     render.render_clip(src, Clip(0.0, 4.2, "t", "", "", [], 90, ""), WORDS, out, cfg, tmp_path / "w",
                        tmp_path / "m", language="fr-FR")
