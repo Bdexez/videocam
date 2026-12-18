@@ -375,12 +375,17 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / 3.6)
 
 
+SERIES_PROMPT = """
+Series: a story that truly needs more than {max_d:.0f} seconds may last up to {series_max:.0f} seconds; it will be split at sentence boundaries into a numbered series (Part 1/{parts}, ...) published in order. Use this only when every part keeps viewers watching; never pad a moment to make it longer."""
+
 def build_system_prompt(cfg: HighlightsConfig, language: str, extra_instructions: str | None = None) -> str:
     extra = "\n".join(x for x in (cfg.extra_instructions, extra_instructions) if x)
+    series = SERIES_PROMPT.format(max_d=cfg.max_duration, series_max=cfg.max_duration * cfg.series_max_parts,
+                                  parts=cfg.series_max_parts) if cfg.series else ""
     return SYSTEM_PROMPT.format(
         min_d=cfg.min_duration, max_d=cfg.max_duration, grid=SCORING_GRID.format(min_score=cfg.min_score),
         lang=cfg.language_hint or f"the video's language ({language})",
-        extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
+        extra=series + (f"\nEditorial line of the account:\n{extra}" if extra else ""),
         signals=AUDIO_CUES_PROMPT if cfg.audio_cues else "",
         segments=SEGMENTS_PROMPT if cfg.multi_segment else "",
     )
@@ -452,6 +457,26 @@ def refine_segments(segments: list[tuple[float, float]], words: list[Word],
     return [(round(a1, 3), round(b1, 3)), (round(a2, 3), round(b2, 3))]
 
 
+def split_series(words: list[Word], start: float, end: float, cfg: HighlightsConfig) -> list[tuple[float, float]]:
+    """Découpe un moment trop long en 2 ou 3 parties de durées voisines, coupées aux fins de phrase. Vide si
+    le moment tient en un clip, s'il est trop long même en `series_max_parts` parties, ou si une partie sort
+    des bornes de durée."""
+    total = end - start
+    if total <= cfg.max_duration * 1.15 or total > cfg.max_duration * cfg.series_max_parts * 1.1:
+        return []
+    n = min(cfg.series_max_parts, max(2, math.ceil(total / (cfg.max_duration * 1.05))))
+    bounds, a = [], start
+    for k in range(1, n):
+        b = snap_end(words, start + total * k / n, window=6.0, limit=a + cfg.max_duration * 1.15)
+        nxt = next((w.start for w in words if w.start >= b - 0.05), b)
+        bounds.append((round(a, 3), round(b, 3)))
+        a = max(b, nxt - 0.08)
+    bounds.append((round(a, 3), round(end, 3)))
+    if any(not cfg.min_duration * 0.75 <= y - x <= cfg.max_duration * 1.15 for x, y in bounds):
+        return []
+    return bounds
+
+
 def refine_clips(raw: list[Clip], transcript: Transcript, cfg: HighlightsConfig) -> list[Clip]:
     words = transcript.words
     refined: list[Clip] = []
@@ -468,6 +493,23 @@ def refine_clips(raw: list[Clip], transcript: Transcript, cfg: HighlightsConfig)
             continue
         start = snap_start(words, c.start)
         end = snap_end(words, c.end)
+        parts = split_series(words, start, end, cfg) if cfg.series else []
+        if parts:
+            if any(parts[0][0] < r.end and r.start < parts[-1][1] for r in refined):
+                continue
+            series_id = f"{parts[0][0]:.2f}"
+            for k, (a, b) in enumerate(parts, 1):
+                refined.append(replace(
+                    c, start=a, end=b, series=series_id, part=k, parts=len(parts), segments=[],
+                    hook=(c.hook if k == 1 else c.title).strip(), title=c.title.strip()[:100],
+                    description=c.description.strip(),
+                    hashtags=[h.lstrip("#").strip() for h in c.hashtags if h.strip()][:5],
+                    youtube_title=c.youtube_title.strip()[:100], tiktok_caption=c.tiktok_caption.strip(),
+                    instagram_caption=c.instagram_caption.strip(),
+                    hook_variants=[h.strip() for h in c.hook_variants if h.strip()][:2] if k == 1 else []))
+            if len(refined) >= cfg.max_clips:
+                break
+            continue
         if end - start > cfg.max_duration * 1.15:
             end = snap_end(words, start + cfg.max_duration, window=6.0, limit=start + cfg.max_duration * 1.15)
         if end - start < cfg.min_duration * 0.75 or end - start > cfg.max_duration * 1.15:

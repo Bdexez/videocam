@@ -196,6 +196,19 @@ La couverture est choisie sur le PC (image nette et bien exposée des premières
 et transmise à TikTok (`video_cover_timestamp_ms`, mode direct ; le mode brouillon garde la couverture par
 défaut) et à Instagram (`thumb_offset`). YouTube ne permet pas de choisir la couverture d'un Short par l'API.
 
+### Séries « Partie 1/2 » et sous-titres traduits
+
+`highlights.series: true` permet à l'IA de garder un moment trop long pour un seul clip (jusqu'à
+`series_max_parts` fois `max_duration`) : il est coupé en parties aux fins de phrase, avec « Partie 1/2 » en
+haut à gauche de l'image et dans le titre ou la légende. Toutes les parties vont sur le même compte ; une
+partie n'est publiée qu'après la précédente, au créneau suivant. La redistribution transmet la série entière.
+
+Un compte avec « Sous-titres traduits » (`subtitles_lang`, ex. `en`) accepte les clips de toutes les langues :
+le PC rend pour lui une variante dont les sous-titres, l'accroche, le titre et les légendes sont traduits (un
+appel au modèle `highlights.translation_model`, ou à celui de la sélection), avec les mêmes coupes que le master.
+Le VPS attend cette variante avant de publier sur ce compte ; un clip rendu avant l'ajout du compte, sans
+version traduite, ne lui est pas redistribué.
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

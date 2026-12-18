@@ -130,6 +130,14 @@ def _music_credit(meta: dict) -> str:
     return f"Musique : {credit}" if credit else ""
 
 
+def _series(meta: dict) -> str:
+    """« Partie 1/2 » pour un clip d'une série, dans la langue du clip."""
+    from ..subtitles import series_label
+
+    sr = meta.get("series") or {}
+    return series_label(int(sr.get("part") or 0), int(sr.get("parts") or 0), meta.get("language")) or ""
+
+
 def _platform_text(meta: dict, key: str) -> str:
     """Texte généré pour une plateforme (clips récents), vide pour les clips reçus avant cette option."""
     return str((meta.get("texts") or {}).get(key) or "").strip()
@@ -137,6 +145,9 @@ def _platform_text(meta: dict, key: str) -> str:
 
 def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = "") -> tuple[str, str, list[str]]:
     title = (_platform_text(meta, "youtube_title") or meta["title"]).replace("<", "").replace(">", "").strip()
+    label = _series(meta)
+    if label:
+        title = f"{title[:100 - len(label) - 12]} ({label})"
     if add_shorts_tag and len(title) <= 91:
         title += " #Shorts"
     parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
@@ -149,6 +160,9 @@ def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = 
     """Légende TikTok / Instagram : texte généré pour la plateforme s'il existe, sinon titre + description."""
     generated = _platform_text(meta, f"{platform}_caption") if platform else ""
     head = [generated] if generated else [meta["title"], meta.get("description", "")]
+    label = _series(meta)
+    if label:
+        head[0] = f"{label} — {head[0]}"
     parts = [*head, _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
     return "\n\n".join(p for p in parts if p)[:max_len]
 

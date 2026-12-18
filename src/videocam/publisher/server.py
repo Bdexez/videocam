@@ -420,9 +420,25 @@ class Publisher:
         if wanted and account.name not in wanted and account.platform not in wanted:
             return False
         lang = (meta.get("language") or "").lower()
-        if account.languages and lang and lang not in {x.lower() for x in account.languages}:
+        if (account.languages and lang and lang not in {x.lower() for x in account.languages}
+                and not account.subtitles_lang):  # sous-titres traduits : toutes les langues sont acceptées
             return False
         return niche_matches(account.niche, meta.get("niche"))
+
+    def needs_translation(self, account: AccountConfig, meta: dict) -> bool:
+        target = (account.subtitles_lang or "").split("-")[0].lower()
+        return bool(target) and (meta.get("language") or "").split("-")[0].lower() != target
+
+    def publishable(self, account: AccountConfig, row, meta: dict) -> bool:
+        """Un clip en file peut-il partir maintenant : variante traduite reçue si le compte en demande une,
+        et, pour une partie 2 ou 3, la partie précédente déjà publiée sur ce compte."""
+        if self.needs_translation(account, meta) and self.store.variant_for(row["clip_id"], account.name) is None:
+            return False
+        sr = meta.get("series") or {}
+        part = int(sr.get("part") or 0)
+        if part > 1:
+            return self.store.series_job_status(account.name, str(sr.get("id")), part - 1) == "done"
+        return True
 
     def redistribute(self, now: float | None = None, only: str | None = None) -> dict[str, int]:
         """Crée des jobs pour les clips de la bibliothèque éligibles, jusqu'à `library.stock_days` jours de
@@ -449,6 +465,11 @@ class Publisher:
                 for clip in self.store.redistribution_candidates(account.name, since):
                     if not self.accepts(account, clip["meta"]):
                         continue
+                    if int((clip["meta"].get("series") or {}).get("part") or 0) > 1:
+                        continue  # une suite de série vient avec sa partie 1
+                    if self.needs_translation(account, clip["meta"]) and \
+                            self.store.variant_for(clip["id"], account.name) is None:
+                        continue  # pas de version traduite pour ce compte
                     if self.cfg.one_account_per_platform and any(
                             platform_of.get(other) == account.platform for other in clip["claimed"]):
                         continue
@@ -458,10 +479,17 @@ class Publisher:
                 eligible.sort(key=lambda c: (priority(c["score"], (now - c["created_at"]) / 3600, half_life),
                                              c["id"]), reverse=True)
                 initial = "pending_review" if self.requires_approval(account) else "queued"
+                n = 0
                 for clip in eligible[:missing]:
                     self.store.add_job(clip["id"], account.name, status=initial)
-                if eligible[:missing]:
-                    created[account.name] = len(eligible[:missing])
+                    n += 1
+                    sr = clip["meta"].get("series") or {}
+                    for nxt in self.store.series_clips(str(sr.get("id"))) if sr else []:
+                        if nxt["part"] > 1 and (self.media_dir / nxt["file"]).exists():
+                            self.store.add_job(nxt["id"], account.name, status=initial)
+                            n += 1
+                if n:
+                    created[account.name] = n
                     log.info("bibliothèque : %d clip(s) proposé(s) à %s", created[account.name], account.name)
         return created
 
@@ -492,7 +520,13 @@ class Publisher:
                     return {"file": existing["file"], "duplicate": True,
                             "jobs": self.store.jobs_for_clip(existing["id"])}
             clip_id = self.store.add_clip(file_name, meta)
-            for account in self.resolve_targets(meta):
+            targets = self.resolve_targets(meta)
+            sr = meta.get("series") or {}
+            if int(sr.get("part") or 0) > 1:  # suite d'une série : mêmes comptes que la partie 1
+                first = set(self.store.series_accounts(str(sr.get("id")), 1))
+                if first:
+                    targets = [a for a in self.cfg.accounts if a.name in first and a.enabled]
+            for account in targets:
                 initial = "pending_review" if self.requires_approval(account) else "queued"
                 self.store.add_job(clip_id, account.name, status=initial)
             jobs = self.store.jobs_for_clip(clip_id)
@@ -529,7 +563,9 @@ class Publisher:
         meta = json.loads(job["meta"])
         variant = self.store.variant_for(job["clip_id"], account.name) if "clip_id" in job.keys() else None
         if variant and (self.media_dir / variant["file"]).exists():
-            return variant["file"], meta | {"variant": variant["meta"]}
+            return variant["file"], meta | (variant["meta"].get("override") or {}) | {"variant": variant["meta"]}
+        if self.needs_translation(account, meta):
+            raise RuntimeError(f"variante traduite en {account.subtitles_lang} pas encore reçue du PC")
         return job["file"], meta
 
     def publish(self, account: AccountConfig, job) -> dict:
@@ -553,7 +589,8 @@ class Publisher:
         accounts = [a for a in data.get("accounts") or [] if isinstance(a, str)]
         if not accounts:
             raise HTTPException(400, "meta.accounts manquant")
-        meta = {k: data.get(k) for k in ("watermark", "music", "music_credit") if data.get(k)}
+        meta = {k: data.get(k) for k in ("watermark", "music", "music_credit", "subtitles_lang", "override")
+                if data.get(k)}
         for account in accounts:
             replaced = self.store.save_variant(clip["id"], account, file_name, meta)
             if replaced:
@@ -600,12 +637,16 @@ class Publisher:
 
     def pick(self, account: AccountConfig, now: float):
         """Meilleur job en attente pour ce compte : score de l'IA pondéré par la fraîcheur."""
-        rows = self.store.candidates(account.name, now)
+        rows = [(r, json.loads(r["meta"])) for r in self.store.candidates(account.name, now)]
+        rows = [(r, m) for r, m in rows if self.publishable(account, r, m)]
         if not rows:
             return None
+        follow_ups = [r for r, m in rows if int((m.get("series") or {}).get("part") or 0) > 1]
+        if follow_ups:  # la suite d'une série part au créneau qui suit la partie précédente
+            return min(follow_ups, key=lambda r: r["id"])
         half_life = self.cfg.freshness_half_life_hours
-        return max(rows, key=lambda r: (priority(r["score"], (now - r["clip_created_at"]) / 3600, half_life),
-                                        -r["id"]))
+        return max((r for r, _ in rows),
+                   key=lambda r: (priority(r["score"], (now - r["clip_created_at"]) / 3600, half_life), -r["id"]))
 
     def run_job(self, account: AccountConfig, job) -> None:
         attempts = job["attempts"] + 1
@@ -961,7 +1002,7 @@ class Publisher:
                     now),
                 "configured": bool(rows.get(a.name, {}).get("configured", 1)),
                 "niche": a.niche, "languages": a.languages,
-                "edit": {"watermark": a.watermark, "music": a.music},
+                "edit": {"watermark": a.watermark, "music": a.music, "subtitles_lang": a.subtitles_lang},
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -1682,6 +1723,7 @@ SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglage
     ("caption_suffix", "Ajout aux légendes", "str"),
     ("watermark", "Filigrane propre au compte (ex. @moncompte ; le PC rend une variante)", "str"),
     ("music", "Musique de fond (banque du PC, selon l'humeur du clip)", "bool"),
+    ("subtitles_lang", "Sous-titres et légendes traduits dans cette langue (ex. en ; vide = langue du clip)", "str"),
 ]
 PLATFORM_FIELDS = {
     "youtube": [("privacy", "Confidentialité (public, unlisted, private)", "str")],

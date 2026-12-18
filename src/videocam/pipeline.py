@@ -12,6 +12,7 @@ import threading
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -49,6 +50,7 @@ from .sources import (
 )
 from .timing import Timings
 from .transcribe import transcribe
+from .translate import translate_clip
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +77,7 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
                                     ("instagram_caption", clip.instagram_caption)) if v},
         "hook_variants": clip.hook_variants,
         "theme": clip.theme or None, "mood": clip.mood or None,
+        "series": {"id": f"{meta.id}:{clip.series}", "part": clip.part, "parts": clip.parts} if clip.parts > 1 else None,
     }
 
 
@@ -303,24 +306,29 @@ class Pipeline:
         if not status:
             return []
         bank = self.music_bank()
-        groups: dict[tuple[str, str], tuple[dict, list[str]]] = {}
+        groups: dict[tuple[str, str, str], tuple[dict, list[str]]] = {}
+        clip_lang = (meta.get("language") or "").split("-")[0].lower()
         for a in status.get("accounts", []):
             edit = a.get("edit") or {}
             watermark, music = str(edit.get("watermark") or "").strip(), bool(edit.get("music")) and bank is not None
-            if not a.get("enabled") or not (watermark or music) or not account_accepts(a, meta):
+            target = str(edit.get("subtitles_lang") or "").split("-")[0].lower()
+            translate = target if target and target != clip_lang else ""
+            if not a.get("enabled") or not (watermark or music or translate) or not account_accepts(a, meta):
                 continue
             track = bank.pick(meta.get("mood"), f"{meta.get('clip_key')}:{a['name']}") if music and bank else None
-            key = (watermark, track.file if track else "")
+            key = (watermark, track.file if track else "", translate)
             if key not in groups:
                 groups[key] = ({"watermark": watermark or None, "music": track.file if track else None,
                                 "music_path": str(bank.path(track)) if track and bank else None,
-                                "music_credit": MusicBank.credit(track) if track else ""}, [])
+                                "music_credit": MusicBank.credit(track) if track else "",
+                                "subtitles_lang": translate or None}, [])
             groups[key][1].append(a["name"])
         return list(groups.values())
 
     def _render_variants(self, meta: dict, clip: Clip, part: MediaPart, words: list, language: str | None,
                          master: Path, clip_id: int, analysis: dict) -> int:
         rendered = 0
+        translations: dict[str, tuple[list, dict]] = {}
         for j, (profile, names) in enumerate(self.variant_profiles(meta)):
             updates: dict = {}
             if profile["watermark"]:
@@ -328,10 +336,17 @@ class Pipeline:
             if profile["music_path"]:
                 updates["bg_music"] = profile["music_path"]
             out = master.with_name(f"{master.stem}.v{j + 1}.mp4")
+            v_clip, v_words, v_lang, override = clip, words, language, None
             try:
-                render_clip(part.path, clip, words, out, self.cfg.render.model_copy(update=updates),
+                target = profile.get("subtitles_lang")
+                if target:
+                    if target not in translations:
+                        translations[target] = self._translate(meta, clip, words, analysis, target)
+                    v_words, override = translations[target]
+                    v_clip, v_lang = replace(clip, hook=str(override.get("hook") or clip.hook)), target
+                render_clip(part.path, v_clip, v_words, out, self.cfg.render.model_copy(update=updates),
                             work_dir=self.root / "work", models_dir=self.root / "models", offset=part.offset,
-                            language=language, analysis=analysis)
+                            language=v_lang, analysis=analysis)
                 problems = self.output_problems(out, names)
                 if problems:
                     raise RuntimeError("MP4 non conforme : " + " ; ".join(problems))
@@ -340,10 +355,26 @@ class Pipeline:
                           exc)
                 out.unlink(missing_ok=True)
                 continue
-            self.db.add_variant(clip_id, names, out, {k: v for k, v in profile.items() if k != "music_path"})
+            vmeta = {k: v for k, v in profile.items() if k != "music_path"}
+            if override:
+                vmeta["override"] = override
+            self.db.add_variant(clip_id, names, out, vmeta)
             rendered += 1
             log.info("variante %s rendue pour %s", out.name, ", ".join(names))
         return rendered
+
+    def _translate(self, meta: dict, clip: Clip, words: list, analysis: dict, target: str) -> tuple[list, dict]:
+        ref = analysis.get("clip") or clip
+        clip_words_ = [w for w in words if w.end > ref.start - 0.5 and w.start < ref.end + 0.5]
+        usage = LLMUsage(model=self.cfg.highlights.translation_model or self.cfg.highlights.model)
+        try:
+            return translate_clip(clip_words_, meta, target, self.cfg.highlights, usage_out=usage)
+        finally:
+            if usage.calls:
+                video_id = str(meta.get("clip_key") or "").rsplit(":", 1)[0]
+                self.db.record_llm_usage(video_id, usage.model, calls=usage.calls, input_tokens=usage.input_tokens,
+                                         output_tokens=usage.output_tokens,
+                                         estimated_cost_usd=usage.estimated_cost_usd)
 
     def output_problems(self, path: Path, accounts: list[str]) -> list[str]:
         """Contrôle ffprobe d'un MP4 avant envoi (vide si conforme ou contrôle désactivé)."""

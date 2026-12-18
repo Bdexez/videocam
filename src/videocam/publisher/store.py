@@ -245,6 +245,28 @@ class Store:
         return self._exec("""UPDATE jobs SET status='cancelled', error=?, updated_at=?
                              WHERE clip_id=? AND status='queued'""", (error, time.time(), clip_id)).rowcount
 
+    # séries « Partie 1/2 » ------------------------------------------------------
+    def series_clips(self, series_id: str) -> list[dict]:
+        """Parties d'une série encore sur le disque, dans l'ordre."""
+        rows = self._all("""SELECT id, file, meta, CAST(json_extract(meta, '$.series.part') AS INTEGER) AS part
+                            FROM clips WHERE purged=0 AND json_extract(meta, '$.series.id')=? ORDER BY part""",
+                         (series_id,))
+        return [dict(r) for r in rows]
+
+    def series_job_status(self, account: str, series_id: str, part: int) -> str | None:
+        rows = self._all("""SELECT j.status FROM jobs j JOIN clips c ON c.id=j.clip_id
+                            WHERE j.account=? AND json_extract(c.meta, '$.series.id')=?
+                              AND CAST(json_extract(c.meta, '$.series.part') AS INTEGER)=?""",
+                         (account, series_id, part))
+        return rows[0]["status"] if rows else None
+
+    def series_accounts(self, series_id: str, part: int = 1) -> list[str]:
+        rows = self._all("""SELECT DISTINCT j.account FROM jobs j JOIN clips c ON c.id=j.clip_id
+                            WHERE json_extract(c.meta, '$.series.id')=?
+                              AND CAST(json_extract(c.meta, '$.series.part') AS INTEGER)=?
+                              AND j.status NOT IN ('cancelled','rejected')""", (series_id, part))
+        return [r["account"] for r in rows]
+
     def save_variant(self, clip_id: int, account: str, file: str, meta: dict) -> str | None:
         """Enregistre la variante d'un compte ; renvoie le fichier qu'elle remplace s'il n'est plus utilisé."""
         with self._lock:

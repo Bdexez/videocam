@@ -246,6 +246,11 @@ class HighlightsConfig(BaseModel):
     rerank: bool = True                   # vidéos longues : re-classement final des candidats en un appel court
     audio_cues: bool = False              # indicateurs audio par ligne (volume, débit, réaction) envoyés au LLM
     multi_segment: bool = False           # clips en 2 morceaux (mise en place + chute, digression retirée)
+    # Séries « Partie 1/2 » : un moment trop long pour un clip est découpé en parties (aux fins de phrase),
+    # publiées dans l'ordre sur le même compte, avec « Partie 1/2 » à l'écran et dans la légende
+    series: bool = False
+    series_max_parts: int = Field(default=2, ge=2, le=3)
+    translation_model: str | None = None  # sous-titres traduits (comptes avec subtitles_lang) ; None = model
     rerank_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
@@ -564,6 +569,9 @@ class AccountConfig(PlatformSchedule):
     # Passe de montage propre au compte : le PC rend une variante du master (même clip_key) avec ces réglages
     watermark: str = ""                   # texte incrusté, ex. « @moncompte » (vide = celui du master)
     music: bool = False                   # musique de fond de la banque du PC, choisie selon l'humeur du clip
+    # Sous-titres, accroche et légendes traduits dans cette langue (ex. "en") ; le compte accepte alors les
+    # clips de toutes les langues, publiés dans leur variante traduite
+    subtitles_lang: str | None = None
     # YouTube
     privacy: Literal["public", "unlisted", "private"] = "public"
     category_id: str = "24"               # Entertainment

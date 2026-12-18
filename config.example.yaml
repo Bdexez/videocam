@@ -63,6 +63,9 @@ highlights:
   rerank_effort: low
   audio_cues: false               # indicateurs audio par ligne pour le LLM (volume, débit, rires/applaudissements)
   multi_segment: false            # clips en 2 morceaux (mise en place + chute, digression retirée)
+  series: false                   # moment trop long : découpé en « Partie 1/2 » publiées dans l'ordre
+  series_max_parts: 2
+  translation_model: null         # sous-titres traduits (comptes avec subtitles_lang) ; null = model
   max_clips: 8                    # plafond par vidéo
   minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
   min_score: 70                   # grille du prompt : 85+ exceptionnel, 70-84 publiable, 50-69 moyen

@@ -97,7 +97,7 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 3 : config du PC centralisée sur le VPS, appairage (`videocam pair`, jeton dédié), battement de cœur et alerte, prévision de stock par compte
 - [x] Lot 4 : sources par niche (droits own / whitelist / creative_commons), recherches Creative Commons par l'API YouTube Data avec licence revérifiée, contrôle de niche par LLM, rendement par source, fonds de catalogue, production à la demande, thème et humeur par clip
 - [x] Lot 5a : variantes par compte (filigrane, musique) avec le même clip_key et l'analyse du master réutilisée, banque de musique libre de droits par humeur, couverture choisie (TikTok, Instagram)
-- [ ] Lot 5b : séries « Partie 1/2 », sous-titres traduits
+- [x] Lot 5b : séries « Partie 1/2 » (découpe aux fins de phrase, même compte, publication dans l'ordre), sous-titres, accroche et légendes traduits par compte
 - [ ] Lot 6 : garde-fous de publication
 - [ ] Lot 7 : maintenance autonome
 - [ ] Lot 8 : plateformes (quota partagé, audits, créneaux appris, validation Telegram)

@@ -70,7 +70,7 @@ def account_accepts(account: dict, meta: dict) -> bool:
         return False
     lang = (meta.get("language") or "").lower()
     langs = {x.lower() for x in (account.get("languages") or [])}
-    if langs and lang and lang not in langs:
+    if langs and lang and lang not in langs and not (account.get("edit") or {}).get("subtitles_lang"):
         return False
     return niche_matches(account.get("niche"), meta.get("niche"))
 

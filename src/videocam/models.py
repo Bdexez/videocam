@@ -90,6 +90,10 @@ class Clip:
     # Clip en plusieurs morceaux (mise en place + chute, digression retirée) ; vide = d'un seul tenant
     segments: list[tuple[float, float]] = field(default_factory=list)
     theme: str = ""                       # sujet du clip en 1 à 3 mots
+    # Série « Partie 1/2 » : un moment trop long découpé en parties publiées dans l'ordre sur le même compte
+    series: str = ""                      # identifiant de la série (début du moment d'origine), vide = clip seul
+    part: int = 0
+    parts: int = 0
     mood: str = ""                        # émotion dominante (MOODS), sert au choix de la musique
 
     @property

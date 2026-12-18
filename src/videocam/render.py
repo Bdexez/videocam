@@ -19,7 +19,7 @@ from .config import PlatformLimits, RenderConfig
 from .cutpoints import guard_jump_cuts, refine_bounds, rms_envelope
 from .models import Clip, Word
 from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
-from .subtitles import build_ass, clip_words
+from .subtitles import build_ass, clip_words, series_label
 from .timing import Timings, maybe_stage
 
 log = logging.getLogger(__name__)
@@ -416,7 +416,9 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
 
     cuts: list[float]
     if analysis and "plan" in analysis:  # variante : mêmes coupes et même cadrage que le master
-        clip, local_start, duration = analysis["clip"], analysis["local_start"], analysis["duration"]
+        # bornes et cadrage du master ; l'accroche reste celle de la variante (traduite, par exemple)
+        clip = replace(analysis["clip"], hook=clip.hook, part=clip.part, parts=clip.parts)
+        local_start, duration = analysis["local_start"], analysis["duration"]
         head_hold, tail_hold, cuts = analysis["head_hold"], analysis["tail_hold"], analysis["cuts"]
         plan, speaker_targets = analysis["plan"], analysis["speaker_targets"]
     else:
@@ -481,41 +483,46 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     # Optionnel : jump-cuts (trous entre les mots ou silences) et suppression des mots de remplissage
     kept: list[tuple[float, float]] = [(0.0, duration)]
     c_words = clip_words(words, clip.start, clip.end)
-    lang = (language or "").split("-")[0].lower()
-    fillers = {normalize_word(f) for f in cfg.filler_words.get(lang, [])} if cfg.remove_fillers else set()
-    if (cfg.trim_silences or fillers) and info.has_audio:
-        min_gap = cfg.min_silence_s if cfg.trim_silences else math.inf
-        all_words = c_words
-        if cfg.jump_cut_source == "words" and c_words:
-            kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
-        elif cfg.trim_silences:
-            with maybe_stage(timings, "audio_analysis"):
-                silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db,
-                                           cfg.min_silence_s)
-            kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
-        protect = cfg.hook_seconds if cfg.jump_protect_hook and cfg.hook_overlay and clip.hook else 0.0
-        guarded = guard_jump_cuts(kept, duration, min_keep_s=cfg.jump_min_keep_s,
-                                  max_cut_ratio=cfg.jump_max_cut_ratio, protect_until=protect)
-        if guarded != kept and fillers:  # un mot de remplissage resté dans l'audio garde son sous-titre
-            removed = [(a1, b0) for (_, a1), (b0, _) in zip(guarded, guarded[1:])]
+    if analysis and "kept" in analysis:  # variante : mêmes coupes que le master (l'audio est le même)
+        kept, reordered = analysis["kept"], analysis["reordered"]
+    else:
+        lang = (language or "").split("-")[0].lower()
+        fillers = {normalize_word(f) for f in cfg.filler_words.get(lang, [])} if cfg.remove_fillers else set()
+        if (cfg.trim_silences or fillers) and info.has_audio:
+            min_gap = cfg.min_silence_s if cfg.trim_silences else math.inf
+            all_words = c_words
+            if cfg.jump_cut_source == "words" and c_words:
+                kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
+            elif cfg.trim_silences:
+                with maybe_stage(timings, "audio_analysis"):
+                    silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db,
+                                               cfg.min_silence_s)
+                kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+            protect = cfg.hook_seconds if cfg.jump_protect_hook and cfg.hook_overlay and clip.hook else 0.0
+            guarded = guard_jump_cuts(kept, duration, min_keep_s=cfg.jump_min_keep_s,
+                                      max_cut_ratio=cfg.jump_max_cut_ratio, protect_until=protect)
+            if guarded != kept and fillers:  # un mot de remplissage resté dans l'audio garde son sous-titre
+                removed = [(a1, b0) for (_, a1), (b0, _) in zip(guarded, guarded[1:])]
 
-            def cut_out(w: Word) -> bool:
-                return any(a <= w.start and w.end <= b for a, b in removed)
+                def cut_out(w: Word) -> bool:
+                    return any(a <= w.start and w.end <= b for a, b in removed)
 
-            c_words = [w for w in all_words if not (normalize_word(w.text) in fillers and cut_out(w))]
-        kept = guarded
-    # Clip en 2 morceaux (digression retirée) et cold open (la chute jouée avant le début) : la timeline
-    # finale peut revenir en arrière, les sous-titres suivent chaque morceau
-    spans = [(round(a - clip.start, 3), round(b - clip.start, 3)) for a, b in clip.segments] or [(0.0, duration)]
-    spans[0], spans[-1] = (0.0, spans[0][1]), (spans[-1][0], duration)  # pré/post-roll des coupes précises gardés
-    if len(spans) == 1:
-        spans = [(0.0, duration)]
-    cold = cold_open_span(c_words, duration, cfg.cold_open_s) if cfg.cold_open else None
-    reordered = bool(clip.segments) or cold is not None
-    if reordered:
-        kept = ordered_pieces(kept, ([cold] if cold else []) + spans)
-    if len(kept) > 1:  # bornes sur la grille des images : audio et vidéo gardent exactement la même durée
-        kept = [(round(round(a * cfg.fps) / cfg.fps, 4), round(round(b * cfg.fps) / cfg.fps, 4)) for a, b in kept]
+                c_words = [w for w in all_words if not (normalize_word(w.text) in fillers and cut_out(w))]
+            kept = guarded
+        # Clip en 2 morceaux (digression retirée) et cold open (la chute jouée avant le début) : la timeline
+        # finale peut revenir en arrière, les sous-titres suivent chaque morceau
+        spans = [(round(a - clip.start, 3), round(b - clip.start, 3)) for a, b in clip.segments] or [(0.0, duration)]
+        spans[0], spans[-1] = (0.0, spans[0][1]), (spans[-1][0], duration)  # pré/post-roll des coupes précises gardés
+        if len(spans) == 1:
+            spans = [(0.0, duration)]
+        cold = cold_open_span(c_words, duration, cfg.cold_open_s) if cfg.cold_open else None
+        reordered = bool(clip.segments) or cold is not None
+        if reordered:
+            kept = ordered_pieces(kept, ([cold] if cold else []) + spans)
+        if len(kept) > 1:  # bornes sur la grille des images : audio et vidéo gardent exactement la même durée
+            kept = [(round(round(a * cfg.fps) / cfg.fps, 4), round(round(b * cfg.fps) / cfg.fps, 4)) for a, b in kept]
+        if analysis is not None:
+            analysis.update(kept=kept, reordered=reordered)
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
 
@@ -527,7 +534,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     seg_cmds: dict[int, str] = {}
     tmp_files: list[str] = [ass_name]
     (work_dir / ass_name).write_text(
-        build_ass(c_words, out_duration, cfg, clip.hook, center=plan.layout == "split"),
+        build_ass(c_words, out_duration, cfg, clip.hook, center=plan.layout == "split",
+                  label=series_label(clip.part, clip.parts, language)),
         encoding="utf-8",
     )
     if plan.layout == "crop" and len(plan.keyframes) > 1:
