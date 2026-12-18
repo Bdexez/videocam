@@ -14,6 +14,9 @@ freshness_half_life_hours: 48     # un clip de 48 h compte moitié moins qu'un c
 one_account_per_platform: true    # un clip ne part que sur un compte par plateforme (pas de doublons)
 dedupe_distance: 10               # refuse un clip trop proche d'un autre (empreinte perceptuelle, 0 = non)
 token_expiry_alert_days: 7        # alerte quand une connexion (TikTok, Instagram) expire bientôt
+youtube_quota:                    # quota de l'API YouTube, partagé par tous les comptes du projet Google
+  uploads_per_day: 100            # envois par jour (videos.insert a son propre plafond)
+  units_per_day: 10000            # autres appels (statistiques, profil)
 min_free_gb: 2                    # alerte disque du VPS
 backup:                           # sauvegarde quotidienne chiffrée de publisher.db (clé VIDEOCAM_BACKUP_KEY)
   enabled: true

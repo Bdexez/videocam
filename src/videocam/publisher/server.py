@@ -634,6 +634,83 @@ class Publisher:
         cap = max(1, min(account.max_per_day, math.ceil(account.max_per_day * (days + 1) / account.ramp_up_days)))
         return account if cap == account.max_per_day else account.model_copy(update={"max_per_day": cap})
 
+    # ------------------------------------------------------------------ quota YouTube du projet
+    def youtube_quota(self, now: float | None = None) -> dict:
+        day = platforms.pacific_day(now or self.clock())
+        q = self.cfg.youtube_quota
+        return {"day": day, "uploads": self.store.usage(day, "youtube.uploads"), "uploads_limit": q.uploads_per_day,
+                "units": self.store.usage(day, "youtube.units"), "units_limit": q.units_per_day}
+
+    def youtube_quota_left(self, now: float | None = None) -> int:
+        q = self.youtube_quota(now)
+        return max(0, q["uploads_limit"] - q["uploads"])
+
+    def note_youtube_quota_exhausted(self, now: float | None = None) -> None:
+        """Quota épuisé côté Google : il vaut pour tout le projet, donc pour tous les comptes YouTube."""
+        day = platforms.pacific_day(now or self.clock())
+        self.store.set_usage(day, "youtube.uploads", self.cfg.youtube_quota.uploads_per_day)
+
+    # ------------------------------------------------------------------ audits à demander (détectés)
+    AUDIT_LINKS = {
+        "tiktok": "https://developers.tiktok.com/doc/content-sharing-guidelines",
+        "youtube": "https://support.google.com/youtube/contact/yt_api_form",
+        "youtube_quota": "https://support.google.com/youtube/contact/yt_api_form",
+        "instagram": "https://developers.facebook.com/docs/app-review",
+    }
+    AUDIT_TEXTS = {
+        "tiktok": "Audit TikTok de la Content Posting API : sans lui, les publications restent privées (SELF_ONLY).",
+        "youtube": "Audit YouTube API Services : les vidéos envoyées par l'API restent privées tant que le projet "
+                   "n'est pas vérifié.",
+        "youtube_quota": "Extension de quota YouTube : le plafond quotidien d'envois du projet est presque atteint.",
+        "instagram": "Examen de l'app par Meta (accès avancé) : Instagram refuse la publication à l'app.",
+    }
+
+    def note_audit(self, key: str, required: bool, evidence: str) -> None:
+        """Mémorise un audit détecté (ou levé) ; notifie la première fois qu'il est requis."""
+        current = self.store.get_setting(f"audit:{key}")
+        state = json.loads(current["value"]) if current else {}
+        status = "required" if required else "ok"
+        if state.get("status") == status:
+            return
+        self.store.set_setting(f"audit:{key}", json.dumps({"status": status, "evidence": evidence[:300],
+                                                            "at": self.clock()}))
+        if required:
+            self.notifier.send("audit_required", "Démarche à faire : " + self.AUDIT_TEXTS[key].split(" :")[0],
+                               f"{self.AUDIT_TEXTS[key]} Constaté : {evidence[:200]}. Lien : {self.AUDIT_LINKS[key]}",
+                               key=f"audit:{key}")
+            log.warning("audit requis (%s) : %s", key, evidence)
+
+    def audits(self) -> list[dict]:
+        out = []
+        for key, text in self.AUDIT_TEXTS.items():
+            row = self.store.get_setting(f"audit:{key}")
+            if row:
+                state = json.loads(row["value"])
+                out.append({"key": key, "text": text, "link": self.AUDIT_LINKS[key], **state})
+        return out
+
+    def detect_audits(self, account: AccountConfig, result: dict | None = None, error: str | None = None) -> None:
+        """Déduit les démarches nécessaires de ce que répondent les plateformes."""
+        if account.platform == "tiktok":
+            options = (result or {}).get("privacy_options")
+            if error and "unaudited_client" in error:
+                self.note_audit("tiktok", True, error)
+            elif options:
+                public = any(o != "SELF_ONLY" for o in options)
+                self.note_audit("tiktok", not public, f"visibilités proposées par TikTok : {', '.join(options)}")
+        elif account.platform == "youtube" and result:
+            asked, got = result.get("requested_privacy"), result.get("privacy")
+            if asked and got:
+                self.note_audit("youtube", asked != "private" and got == "private",
+                                f"demandé « {asked} », YouTube a mis « {got} »")
+        elif account.platform == "instagram" and error:
+            if "(#10)" in error or "(#200)" in error or "does not have permission" in error.lower():
+                self.note_audit("instagram", True, error)
+        if account.platform == "youtube":
+            q = self.youtube_quota()
+            if q["uploads"] >= 0.8 * q["uploads_limit"]:
+                self.note_audit("youtube_quota", True, f"{q['uploads']}/{q['uploads_limit']} envois aujourd'hui")
+
     def in_trial(self, account: AccountConfig) -> bool:
         return account.trial_posts > 0 and self.store.published_count(account.name) < account.trial_posts
 
@@ -768,6 +845,9 @@ class Publisher:
         try:
             result = self.publish(account, job)
         except AccountError as exc:
+            self.detect_audits(account, error=str(exc))
+            if account.platform == "youtube" and "quota YouTube" in str(exc):
+                self.note_youtube_quota_exhausted()
             until = self.clock() + exc.pause_s
             self.store.release(job["id"], error=str(exc), attempts=job["attempts"], next_try_at=None)
             self.store.pause_account(account.name, until, str(exc))
@@ -781,6 +861,7 @@ class Publisher:
                     details={"account": account.name, "platform": account.platform, "paused_until": until},
                 )
         except PermanentError as exc:
+            self.detect_audits(account, error=str(exc))
             self.store.fail(job["id"], error=str(exc), attempts=attempts)
             log.error("job %d abandonné sur %s : %s", job["id"], account.name, exc)
             if self.cfg.notifications.notify_on_failure:
@@ -818,6 +899,9 @@ class Publisher:
                         details={"account": account.name, "job_id": job["id"], "attempts": attempts},
                     )
         else:
+            if account.platform == "youtube":
+                self.store.add_usage(platforms.pacific_day(self.clock()), "youtube.uploads")
+            self.detect_audits(account, result=result)
             self.store.finish(job["id"], result, attempts, published_at=self.clock())
             self.store.pause_account(account.name, 0, None)
             if result.get("draft"):
@@ -841,9 +925,16 @@ class Publisher:
             self.redistribute(now)
         except Exception:
             log.exception("redistribution des clips impossible ce tour-ci")
-        for account in self.cfg.accounts:
+        yt_left = self.youtube_quota_left(now)
+        day_start = now - 86400
+        # Comptes YouTube les moins servis d'abord : le quota du projet est partagé entre eux
+        accounts = sorted(self.cfg.accounts, key=lambda a: self.store.published_on(a.name, day_start)
+                          if a.platform == "youtube" else -1)
+        for account in accounts:
             if not account.enabled:
                 continue
+            if account.platform == "youtube" and yt_left <= 0:
+                continue  # quota d'envois du projet atteint : on attend minuit (Pacifique)
             fut = self._inflight.get(account.name)
             if fut is not None and not fut.done():
                 continue
@@ -879,6 +970,8 @@ class Publisher:
             if not self.store.claim(job["id"], slot):
                 continue
             started.append(job["id"])
+            if account.platform == "youtube":
+                yt_left -= 1
             self._inflight[account.name] = self._executor(account.name).submit(self.run_job, account, job)
         return started
 
@@ -974,6 +1067,8 @@ class Publisher:
             account = self.cfg.account(acc_name)
             assert account is not None
             error: str | None = None
+            if account.platform == "youtube":  # videos.list : 1 unité par lot de 50, sur le quota du projet
+                self.store.add_usage(platforms.pacific_day(now), "youtube.units", math.ceil(len(pairs) / 50))
             try:
                 metrics = platforms.fetch_metrics(account, [rid for _, rid in pairs], self.store,
                                                   youtube_api_key=self.youtube_api_key())
@@ -1136,7 +1231,8 @@ class Publisher:
             })
         # Le PC ralentit seulement quand TOUS les comptes actifs ont assez de stock.
         return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts,
-                "library": self.library_usage(), "workers": self.workers_status(now)}
+                "library": self.library_usage(), "workers": self.workers_status(now),
+                "youtube_quota": self.youtube_quota(now), "audits": self.audits()}
 
 
 # ======================================================================== application FastAPI
@@ -1649,7 +1745,15 @@ async function saveClip(ev, clipId){
         + "<p><strong>PC de rendu</strong> : "
         + (" · ".join(_worker_line(w, st["now"]) for w in st["workers"]) or "aucun PC appairé")
         + ' · <a href="/dashboard/worker">gérer, appairer, config centrale</a></p>'
-        f"<p>Stock minimal : {st['backlog_days']} jour(s) · Bibliothèque : {st['library']['clips']} clip(s), "
+        + (f"<p>Quota YouTube du projet : {st['youtube_quota']['uploads']}/{st['youtube_quota']['uploads_limit']} "
+           "envois aujourd'hui (remis à zéro à minuit, heure du Pacifique)</p>"
+           if any(a["platform"] == "youtube" for a in st["accounts"]) else "")
+        + ("<h2>À faire de ton côté (détecté)</h2><ul>" + "".join(
+            f'<li>{"⚠" if x["status"] == "required" else "✔"} {html.escape(x["text"])} '
+            f'<a href="{x["link"]}" target="_blank" rel="noopener">démarche</a>'
+            f'<br><small>{html.escape(x.get("evidence") or "")}</small></li>' for x in st["audits"]) + "</ul>"
+           if st["audits"] else "")
+        + f"<p>Stock minimal : {st['backlog_days']} jour(s) · Bibliothèque : {st['library']['clips']} clip(s), "
         f"{st['library']['bytes'] / 1024 ** 3:.2f} / {st['library']['max_bytes'] / 1024 ** 3:.0f} Go, "
         f"conservés {st['library']['retention_days']:g} jours</p>"
         "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>À valider</th>"

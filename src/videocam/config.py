@@ -673,6 +673,14 @@ class LibraryConfig(BaseModel):
     stock_days: float = Field(default=3, gt=0)        # d'avance visée par compte, en jours de publication
 
 
+class YouTubeQuotaConfig(BaseModel):
+    """Quota de l'API YouTube, partagé par tous les comptes du même projet Google Cloud (remis à zéro à minuit,
+    heure du Pacifique) : videos.insert a son propre plafond d'appels par jour, le reste un budget d'unités."""
+
+    uploads_per_day: int = Field(default=100, ge=1)
+    units_per_day: int = Field(default=10000, ge=1)
+
+
 class BackupConfig(BaseModel):
     """Sauvegarde quotidienne chiffrée de publisher.db (clé VIDEOCAM_BACKUP_KEY, sinon clé de signature)."""
 
@@ -706,6 +714,7 @@ class PublisherConfig(BaseModel):
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     backup: BackupConfig = Field(default_factory=BackupConfig)
+    youtube_quota: YouTubeQuotaConfig = Field(default_factory=YouTubeQuotaConfig)
     token_expiry_alert_days: int = Field(default=7, ge=1)   # alerte quand un jeton expire dans moins de N jours
     min_free_gb: float = Field(default=2.0, ge=0.0)          # alerte disque du VPS
     accounts: list[AccountConfig] = Field(default_factory=list)

@@ -72,6 +72,12 @@ CREATE TABLE IF NOT EXISTS clip_variants (
     created_at  REAL NOT NULL,
     PRIMARY KEY (clip_id, account)
 );
+CREATE TABLE IF NOT EXISTS api_usage (
+    day         TEXT NOT NULL,          -- jour du quota (Pacifique pour YouTube)
+    bucket      TEXT NOT NULL,          -- ex. youtube.uploads, youtube.units
+    used        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, bucket)
+);
 CREATE TABLE IF NOT EXISTS workers (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,          -- nom de la machine (PC de rendu)
@@ -601,6 +607,27 @@ class Store:
         self._exec("""INSERT INTO settings(key, value, updated_at) VALUES (?,?,?)
                       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
                    (key, value, time.time()))
+
+    def add_usage(self, day: str, bucket: str, n: int = 1) -> int:
+        with self._lock:
+            self.conn.execute("""INSERT INTO api_usage(day, bucket, used) VALUES (?,?,?)
+                                 ON CONFLICT(day, bucket) DO UPDATE SET used = used + excluded.used""", (day, bucket, n))
+            self.conn.commit()
+            return int(self.conn.execute("SELECT used FROM api_usage WHERE day=? AND bucket=?",
+                                         (day, bucket)).fetchone()["used"])
+
+    def set_usage(self, day: str, bucket: str, used: int) -> None:
+        self._exec("""INSERT INTO api_usage(day, bucket, used) VALUES (?,?,?)
+                      ON CONFLICT(day, bucket) DO UPDATE SET used = MAX(used, excluded.used)""", (day, bucket, used))
+
+    def usage(self, day: str, bucket: str) -> int:
+        rows = self._all("SELECT used FROM api_usage WHERE day=? AND bucket=?", (day, bucket))
+        return int(rows[0]["used"]) if rows else 0
+
+    def published_on(self, account: str, since: float) -> int:
+        rows = self._all("SELECT COUNT(*) AS n FROM jobs WHERE account=? AND status='done' AND published_at >= ?",
+                         (account, since))
+        return int(rows[0]["n"])
 
     def first_published(self, account: str) -> float | None:
         rows = self._all("SELECT MIN(published_at) AS t FROM jobs WHERE account=? AND status='done'", (account,))

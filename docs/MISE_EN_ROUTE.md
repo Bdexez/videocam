@@ -248,6 +248,19 @@ version traduite, ne lui est pas redistribué.
   passe) ; sans elle, la clé de signature sert. Copie le dossier hors du VPS (rclone, par exemple). Restauration :
   `videocam restore-backup publisher-AAAAMMJJ-HHMMSS.db.enc publisher.db`.
 
+### Quota YouTube et démarches détectées
+
+Tous les comptes YouTube passent par le même projet Google Cloud : ils partagent son quota quotidien (remis à
+zéro à minuit, heure du Pacifique). Le VPS compte les envois du jour (`youtube_quota.uploads_per_day`), n'en
+tente plus une fois le plafond atteint, sert d'abord les comptes qui ont le moins publié, et met tous les comptes
+YouTube en attente si Google répond « quota épuisé ». Le tableau de bord affiche « Quota YouTube du projet ».
+
+La rubrique « À faire de ton côté (détecté) » du tableau de bord liste les démarches que les plateformes
+réclament, déduites de leurs réponses, avec le lien du formulaire et une notification la première fois :
+audit TikTok (seule la visibilité « moi uniquement » est proposée, ou erreur `unaudited_client`), audit YouTube
+(vidéo demandée publique mais mise en privé par YouTube), examen de l'app par Meta (Instagram refuse la
+publication à l'app), extension de quota YouTube (80 % du plafond d'envois atteint).
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

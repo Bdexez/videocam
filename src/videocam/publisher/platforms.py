@@ -154,7 +154,15 @@ def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Stor
             raise PermanentError(f"YouTube a refusé l'upload ({reason}) : {exc}") from exc
         raise
     video_id = response["id"]
-    return {"id": video_id, "url": f"https://youtube.com/shorts/{video_id}"}
+    return {"id": video_id, "url": f"https://youtube.com/shorts/{video_id}",
+            "privacy": (response.get("status") or {}).get("privacyStatus"), "requested_privacy": account.privacy}
+
+
+def pacific_day(now: float | None = None) -> str:
+    """Jour du quota YouTube (remis à zéro à minuit, heure du Pacifique)."""
+    when = datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles")) if now else datetime.now(
+        ZoneInfo("America/Los_Angeles"))
+    return when.strftime("%Y-%m-%d")
 
 
 # =============================================================================== TikTok
@@ -307,10 +315,11 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
             if state == "PUBLISH_COMPLETE":
                 post_ids = status.get("publicaly_available_post_id") or []  # orthographe de l'API TikTok
                 if post_ids:
-                    return {"id": str(post_ids[0]), "publish_id": publish_id, "privacy": account.privacy_level}
+                    return {"id": str(post_ids[0]), "publish_id": publish_id, "privacy": account.privacy_level,
+                            "privacy_options": options}
                 # App non auditée ou post privé : TikTok ne donne pas d'identifiant public, donc pas de stats.
                 return {"id": None, "publish_id": publish_id, "privacy": account.privacy_level,
-                        "metrics_unavailable": TIKTOK_NO_POST_ID}
+                        "metrics_unavailable": TIKTOK_NO_POST_ID, "privacy_options": options}
             if state == "FAILED":
                 raise PermanentError(f"TikTok a rejeté la vidéo : {status.get('fail_reason')}")
             time.sleep(5)
