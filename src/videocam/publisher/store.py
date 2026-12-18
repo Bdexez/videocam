@@ -463,8 +463,8 @@ class Store:
         )[0]
         buckets = self._all(
             """SELECT CASE WHEN c.score >= 85 THEN '85+'
-                           WHEN c.score >= 75 THEN '75-84'
-                           ELSE '<75' END AS bucket,
+                           WHEN c.score >= 70 THEN '70-84'
+                           ELSE '<70' END AS bucket,
                       COUNT(*) AS clips,
                       ROUND(AVG(m.views), 1) AS avg_views,
                       ROUND(AVG(m.likes), 1) AS avg_likes

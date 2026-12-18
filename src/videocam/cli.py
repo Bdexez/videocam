@@ -240,16 +240,18 @@ def smoke_llm(config: Path = ConfigOpt,
     """Un vrai appel au LLM sur une transcription fixture : clips, tokens (dont cache) et coût."""
     from . import smoke
     from .config import HighlightsConfig, WorkerConfig, load_worker_config
+    from .highlights import PROMPT_VERSION, PROVIDER_KEYS
 
     _setup_logging(verbose)
     cfg = load_worker_config(config) if config.exists() else WorkerConfig()
     updates = {k: v for k, v in {"model": model, "effort": effort}.items() if v}
     hl = HighlightsConfig.model_validate(cfg.highlights.model_dump() | updates)
-    if hl.provider == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
-        typer.echo("✘ ANTHROPIC_API_KEY absente (.env ou environnement)")
+    key_env = PROVIDER_KEYS.get(hl.provider)
+    if key_env and not os.environ.get(key_env):
+        typer.echo(f"✘ {key_env} absente (.env ou environnement)")
         raise typer.Exit(1)
     src = transcript or smoke.FIXTURE_TRANSCRIPT
-    typer.echo(f"• {hl.provider} / {hl.model} (effort {hl.effort}) sur {src.name}")
+    typer.echo(f"• {hl.provider} / {hl.model} (effort {hl.effort}, prompt {PROMPT_VERSION}) sur {src.name}")
     try:
         res = smoke.run_llm(hl, transcript, max_clips=max_clips)
     except Exception as exc:
@@ -269,7 +271,10 @@ def smoke_llm(config: Path = ConfigOpt,
             typer.echo(f"     raison : {c.reason}")
     typer.echo(f"• tokens : entrée {u.input_tokens} · sortie {u.output_tokens} · "
                f"cache lu {u.cache_read_tokens} · cache écrit {u.cache_creation_tokens}")
-    typer.echo(f"• coût estimé : ${u.estimated_cost_usd:.4f}")
+    if u.cost_known:
+        typer.echo(f"• coût estimé : ${u.estimated_cost_usd:.4f}")
+    else:
+        typer.echo(f"• coût estimé : inconnu (pas de tarif pour {u.model}, ajoute-le dans highlights.pricing)")
 
 
 @smoke_app.command("upload")

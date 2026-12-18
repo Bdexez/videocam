@@ -89,18 +89,75 @@ class TranscribeConfig(BaseModel):
     vad_filter: bool = True
 
 
+class ModelPricing(BaseModel):
+    """Tarif d'un modèle, en USD par million de tokens, et longueur minimale d'un préfixe mis en cache."""
+
+    input: float = Field(ge=0.0)
+    output: float = Field(ge=0.0)
+    cache_write: float | None = Field(default=None, ge=0.0)  # None = 1,25 × input (écriture 5 min)
+    cache_read: float | None = Field(default=None, ge=0.0)   # None = 0,1 × input
+    min_cache_tokens: int = Field(default=1024, ge=0)        # en dessous, l'API ne met rien en cache
+
+    @property
+    def write_rate(self) -> float:
+        return self.input * 1.25 if self.cache_write is None else self.cache_write
+
+    @property
+    def read_rate(self) -> float:
+        return self.input * 0.1 if self.cache_read is None else self.cache_read
+
+
+def _p(i: float, o: float, w: float, r: float, m: int) -> ModelPricing:
+    return ModelPricing(input=i, output=o, cache_write=w, cache_read=r, min_cache_tokens=m)
+
+
+# Grille Anthropic de décembre 2026 (USD / million de tokens : entrée, sortie, écriture cache 5 min, lecture
+# cache, préfixe minimal). Surcharge ou complète avec `highlights.pricing` dans config.yaml.
+# Haiku 5.5 : tarif des prompts ≤ 100 000 tokens (au-delà : 0,50 / 2,50 / 0,625 / 0,05).
+DEFAULT_PRICING: dict[str, ModelPricing] = {
+    "claude-fable-5-2": _p(8, 40, 10, 0.20, 512),
+    "claude-mythos-5-2": _p(8, 40, 10, 0.20, 512),
+    "claude-opus-5-5": _p(4, 20, 5, 0.20, 512),
+    "claude-sonnet-5-5": _p(2, 10, 2.50, 0.10, 512),
+    "claude-haiku-5-5": _p(0.10, 0.50, 0.125, 0.01, 512),
+    "claude-opus-5": _p(5, 25, 6.25, 0.50, 512),
+    "claude-sonnet-5": _p(2, 10, 2.50, 0.20, 1024),
+    "claude-opus-4-8": _p(5, 25, 6.25, 0.50, 1024),
+    "claude-sonnet-4-6": _p(3, 15, 3.75, 0.30, 1024),
+    "claude-sonnet-4-5": _p(3, 15, 3.75, 0.30, 1024),
+    "claude-haiku-4-5": _p(1, 5, 1.25, 0.10, 4096),
+}
+
+
+def pricing_for(model: str, overrides: dict[str, ModelPricing] | None = None) -> ModelPricing | None:
+    """Tarif d'un modèle : nom exact, puis plus long préfixe (ex. versions datées « claude-sonnet-5-5-2026... »)."""
+    table = {**DEFAULT_PRICING, **(overrides or {})}
+    if model in table:
+        return table[model]
+    for key in sorted(table, key=len, reverse=True):
+        if model.startswith(key):
+            return table[key]
+    return None
+
+
 class HighlightsConfig(BaseModel):
-    provider: str = "anthropic"
+    provider: str = "anthropic"           # anthropic | openai
     model: str = "claude-sonnet-5-5"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     fallbacks: bool = True                # repli côté serveur sur un autre modèle en cas de refus
-    prompt_caching: bool = True           # prompt caching Anthropic (réduit le coût des vidéos longues)
+    # Prompt caching : "auto" = point de cache sur le préfixe commun aux fenêtres d'une même vidéo, seulement
+    # s'il y a plusieurs fenêtres et que ce préfixe dépasse le minimum du modèle ; true = toujours ; false = jamais.
+    prompt_caching: Literal["auto"] | bool = "auto"
+    pricing: dict[str, ModelPricing] = Field(default_factory=dict)  # tarifs ajoutés/surchargés par modèle
     chunk_threshold_minutes: float = Field(default=45.0, ge=1.0)
     chunk_window_minutes: float = Field(default=30.0, gt=0.0)
     chunk_overlap_minutes: float = Field(default=3.0, ge=0.0)
+    window_oversample: float = Field(default=1.5, ge=1.0)  # candidats demandés par fenêtre / part du budget
+    rerank: bool = True                   # vidéos longues : re-classement final des candidats en un appel court
+    rerank_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
-    min_score: int = Field(default=70, ge=0, le=100)
+    min_score: int = Field(default=70, ge=0, le=100)  # 70 = « publiable » dans la grille de notation du prompt
     min_duration: float = Field(default=20.0, gt=0.0)
     max_duration: float = Field(default=60.0, gt=0.0)
     language_hint: str | None = None      # langue des titres/descriptions générés ; None = celle de la vidéo

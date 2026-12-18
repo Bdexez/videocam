@@ -12,30 +12,28 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
-from .config import HighlightsConfig
+from .config import HighlightsConfig, ModelPricing, pricing_for
 from .ingest import heatmap_peaks
 from .models import Clip, Transcript, VideoMeta, Word
 
 log = logging.getLogger(__name__)
 
-# Tarifs indicatifs en USD par million de tokens : (input, output)
-_MODEL_PRICING: list[tuple[str, tuple[float, float]]] = [
-    ("opus", (15.0, 75.0)),
-    ("haiku", (0.8, 4.0)),
-    ("sonnet", (3.0, 15.0)),
-]
+_warned_models: set[str] = set()
 
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int,
-                      cache_read_tokens: int = 0, cache_creation_tokens: int = 0) -> float:
-    low = model.lower()
-    in_rate, out_rate = next((rates for key, rates in _MODEL_PRICING if key in low), (3.0, 15.0))
-    cost = (
-        input_tokens * in_rate
-        + output_tokens * out_rate
-        + cache_read_tokens * (in_rate * 0.1)
-        + cache_creation_tokens * (in_rate * 1.25)
-    ) / 1_000_000.0
+                      cache_read_tokens: int = 0, cache_creation_tokens: int = 0,
+                      pricing: dict[str, ModelPricing] | None = None) -> float:
+    """Coût estimé d'après la grille de `config.DEFAULT_PRICING` (+ `highlights.pricing`).
+    Modèle inconnu : avertissement (une fois) et coût 0."""
+    rates = pricing_for(model, pricing)
+    if rates is None:
+        if model and model not in _warned_models:
+            _warned_models.add(model)
+            log.warning("tarif inconnu pour le modèle %r : coût non estimé (ajoute-le dans highlights.pricing)", model)
+        return 0.0
+    cost = (input_tokens * rates.input + output_tokens * rates.output
+            + cache_read_tokens * rates.read_rate + cache_creation_tokens * rates.write_rate) / 1_000_000.0
     return round(cost, 6)
 
 
@@ -47,12 +45,15 @@ class LLMUsage:
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
     calls: int = 0
+    pricing: dict[str, ModelPricing] | None = None
 
     def add(self, other: "LLMUsage | None") -> None:
         if other is None:
             return
         if other.model and not self.model:
             self.model = other.model
+        if other.pricing and not self.pricing:
+            self.pricing = other.pricing
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.cache_read_tokens += other.cache_read_tokens
@@ -60,10 +61,14 @@ class LLMUsage:
         self.calls += other.calls
 
     @property
+    def cost_known(self) -> bool:
+        return pricing_for(self.model, self.pricing) is not None
+
+    @property
     def estimated_cost_usd(self) -> float:
         return estimate_cost_usd(
             self.model, self.input_tokens, self.output_tokens,
-            self.cache_read_tokens, self.cache_creation_tokens,
+            self.cache_read_tokens, self.cache_creation_tokens, self.pricing,
         )
 
 
@@ -75,13 +80,23 @@ class LLMResponse:
     usage: LLMUsage | None = None
 
 
-class HighlightProvider(Protocol):
-    """Interface abstraite permettant de brancher d'autres providers LLM (OpenAI, Gemini, local...)."""
+UserContent = str | list[dict]
 
-    def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse: ...
+
+class HighlightProvider(Protocol):
+    """Interface des providers LLM. `user` : texte, ou blocs {"type": "text", "text", ["cache_control"]}
+    (le premier bloc est le préfixe commun aux fenêtres d'une vidéo). `schema` : schéma JSON de la réponse."""
+
+    def complete(self, *, system: str, user: UserContent, schema: dict, cfg: HighlightsConfig) -> LLMResponse: ...
+
+
+def user_text(user: UserContent) -> str:
+    return user if isinstance(user, str) else "\n\n".join(b.get("text", "") for b in user)
+
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SENTENCE_END = re.compile(r"[.!?…]['\")\]]*$")
+PROMPT_VERSION = "2026-12-grille-v2"   # à changer à chaque modification des prompts (comparaisons `videocam eval`)
 
 CLIP_SCHEMA: dict = {
     "type": "object",
@@ -109,6 +124,40 @@ CLIP_SCHEMA: dict = {
     "additionalProperties": False,
 }
 
+RERANK_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "ranking": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "score": {"type": "integer"}},
+                "required": ["id", "score"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["ranking"],
+    "additionalProperties": False,
+}
+
+SCORING_GRID = """Scoring grid (score = short-form potential, 0-100). Use the whole scale and stay consistent \
+from one video to the next:
+- 85-100 exceptional: a hook that stops the scroll in the first 2 seconds, a complete and satisfying \
+payoff, broad appeal, needs no context at all. Rare: at most one or two per long video, often none. \
+Example: a guest gives a precise, surprising figure that contradicts a common belief, then says exactly \
+what to do about it, in 35 seconds.
+- 70-84 good, publishable: clear hook and payoff, fully self-contained, with a minor weakness (start a \
+little slow, narrower audience, payoff less striking). Example: a counter-intuitive tip illustrated by \
+one concrete situation.
+- 50-69 average, not publishable on its own: interesting but the hook is weak, it needs context from \
+elsewhere in the video, or the ending is soft. Example: a funny anecdote that only lands if you know \
+the guest.
+- 30-49 weak: informative but flat, rambling, or without a real payoff.
+- 0-29 unusable: sponsor reads, greetings, logistics, calls to subscribe, cut-off thoughts.
+Most moments of a typical long video score below 50. A clip is worth returning only from {min_score} \
+up: return fewer clips, or none, rather than padding with weaker ones."""
+
 SYSTEM_PROMPT = """You are a senior short-form video editor. From the timestamped transcript of a long \
 video, you select the moments that will work as standalone vertical shorts (TikTok, Instagram Reels, \
 YouTube Shorts).
@@ -122,6 +171,8 @@ unexplained "this one");
 trailing filler;
 - lasts between {min_d:.0f} and {max_d:.0f} seconds.
 
+{grid}
+
 Rules:
 - Never select sponsor reads, intros, outros, or calls to subscribe.
 - Clips must not overlap. Prefer variety over several clips on the same topic.
@@ -129,8 +180,7 @@ Rules:
 - start and end are in seconds and must come from the transcript timestamps: start = the start of a \
 line, end = the end of a line. Each transcript line is one sentence.
 - A clip may span several consecutive lines; do not stitch distant parts together.
-- score is an honest 0-100 estimate of short-form potential. Be strict: most moments deserve less than 60.
-- Return at most {max_clips} clips, best first. Return an empty list if nothing is good enough.
+- The user message states how many clips you may return at most. Best first.
 
 Writing (in {lang}):
 - title: at most 70 characters, curiosity-driven but truthful, no emoji spam;
@@ -140,6 +190,14 @@ Writing (in {lang}):
 - reason: one sentence explaining why this moment works.
 {extra}"""
 
+RERANK_PROMPT = """You are a senior short-form video editor. Candidate clips were selected separately \
+in overlapping windows of the same long video, so their scores are not comparable with each other. \
+Compare them all together and give each one a final score on the grid below, as if you had found them \
+in a single pass. Penalise candidates that repeat the topic of a better one.
+
+{grid}
+
+Return every candidate id exactly once with its final score, best first."""
 
 def sentence_lines(transcript: Transcript, max_words: int = 28, gap: float = 0.6) -> list[tuple[float, float, str]]:
     """Découpe la transcription en phrases horodatées à partir des mots.
@@ -201,9 +259,16 @@ def clip_budget(duration_s: float, cfg: HighlightsConfig, override: int | None =
     return max(1, min(cap, math.ceil(duration_s / 60 / cfg.minutes_per_clip)))
 
 
-def build_user_prompt(meta: VideoMeta, transcript: Transcript, *,
-                      lines: list[tuple[float, float, str]] | None = None,
-                      window: tuple[float, float] | None = None) -> str:
+def window_budget(total_budget: int, window_s: float, total_s: float, oversample: float = 1.5) -> int:
+    """Candidats demandés à une fenêtre : sa part du budget de la vidéo (au prorata de sa durée), un peu
+    sur-échantillonnée pour laisser le choix au re-classement final."""
+    if total_s <= 0 or window_s >= total_s:
+        return total_budget
+    return max(1, min(total_budget, math.ceil(total_budget * oversample * window_s / total_s)))
+
+
+def video_context(meta: VideoMeta, transcript: Transcript, description_chars: int = 1500) -> str:
+    """Préfixe commun à tous les appels d'une même vidéo (point de cache du prompt caching)."""
     total_dur = meta.duration or transcript.duration
     out = [
         f"Video title: {meta.title}",
@@ -211,19 +276,76 @@ def build_user_prompt(meta: VideoMeta, transcript: Transcript, *,
         f"Duration: {total_dur:.0f} s",
         f"Spoken language: {transcript.language}",
     ]
-    if window is not None:
-        out.append(f"Transcript window: {window[0]:.0f}s to {window[1]:.0f}s (of {total_dur:.0f}s)")
     if meta.description:
-        out.append(f"Video description (context only): {meta.description[:600]}")
+        out.append(f"Video description (context only): {meta.description[:description_chars]}")
     peaks = heatmap_peaks(meta.heatmap)
-    if window is not None:
-        peaks = [p for p in peaks if p[1] >= window[0] and p[0] <= window[1]]
     if peaks:
-        out.append("Most replayed moments (start-end s, intensity 0-1): " +
+        out.append("Most replayed moments of the whole video (start-end s, intensity 0-1): " +
                    ", ".join(f"{s:.0f}-{e:.0f} ({v:.2f})" for s, e, v in peaks))
-    formatted = format_lines(lines) if lines is not None else format_transcript(transcript)
-    out += ["", "Transcript:", formatted]
     return "\n".join(out)
+
+
+def window_prompt(lines: list[tuple[float, float, str]], max_clips: int, total_dur: float,
+                  window: tuple[float, float] | None = None) -> str:
+    out = []
+    if window is not None:
+        out.append(f"Transcript window: {window[0]:.0f}s to {window[1]:.0f}s (of {total_dur:.0f}s). "
+                   "Only use most-replayed peaks that fall inside this window.")
+    out.append(f"Return at most {max_clips} clip(s) from this transcript, best first.")
+    out += ["", "Transcript:", format_lines(lines)]
+    return "\n".join(out)
+
+
+def build_user_blocks(meta: VideoMeta, transcript: Transcript, *, max_clips: int,
+                      lines: list[tuple[float, float, str]] | None = None,
+                      window: tuple[float, float] | None = None, cache: bool = False) -> list[dict]:
+    """Message utilisateur en deux blocs : contexte de la vidéo (commun, éventuellement mis en cache)
+    puis fenêtre de transcription (propre à chaque appel)."""
+    ctx: dict = {"type": "text", "text": video_context(meta, transcript)}
+    if cache:
+        ctx["cache_control"] = {"type": "ephemeral"}
+    total_dur = meta.duration or transcript.duration
+    win_lines = lines if lines is not None else sentence_lines(transcript)
+    return [ctx, {"type": "text", "text": window_prompt(win_lines, max_clips, total_dur, window)}]
+
+
+def build_user_prompt(meta: VideoMeta, transcript: Transcript, *,
+                      lines: list[tuple[float, float, str]] | None = None,
+                      window: tuple[float, float] | None = None, max_clips: int = 8) -> str:
+    """Version texte du message utilisateur (affichage, providers sans blocs)."""
+    return user_text(build_user_blocks(meta, transcript, max_clips=max_clips, lines=lines, window=window))
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimation grossière (≈ 3,6 caractères par token en français/anglais), sans appel réseau."""
+    return math.ceil(len(text) / 3.6)
+
+
+def build_system_prompt(cfg: HighlightsConfig, language: str, extra_instructions: str | None = None) -> str:
+    extra = "\n".join(x for x in (cfg.extra_instructions, extra_instructions) if x)
+    return SYSTEM_PROMPT.format(
+        min_d=cfg.min_duration, max_d=cfg.max_duration, grid=SCORING_GRID.format(min_score=cfg.min_score),
+        lang=cfg.language_hint or f"the video's language ({language})",
+        extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
+    )
+
+
+def should_cache(cfg: HighlightsConfig, n_calls: int, prefix_tokens: int) -> bool:
+    """Point de cache sur le préfixe commun seulement s'il sert plusieurs fois (une écriture coûte 1,25×
+    l'entrée, une lecture ~0,05-0,1×) et s'il dépasse la longueur minimale du modèle."""
+    if cfg.prompt_caching is False or cfg.provider != "anthropic":
+        return False
+    if cfg.prompt_caching is True:
+        return True
+    rates = pricing_for(cfg.model, cfg.pricing)
+    minimum = rates.min_cache_tokens if rates else 1024
+    if n_calls < 2:
+        return False
+    if prefix_tokens < minimum:
+        log.info("prompt caching désactivé : préfixe commun ~%d tokens < minimum %d de %s",
+                 prefix_tokens, minimum, cfg.model)
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- recalage
@@ -301,13 +423,77 @@ def parse_clips(payload: str) -> list[Clip]:
     return clips
 
 
-def _call_model(client, cfg: HighlightsConfig, system: str | list[dict], messages: list[dict]):
+def dedupe_candidates(clips: list[Clip], min_overlap: float = 0.5) -> list[Clip]:
+    """Fenêtres qui se recouvrent : un même moment peut être proposé deux fois. On garde le mieux noté
+    de chaque groupe de candidats qui se chevauchent sur au moins `min_overlap` du plus court."""
+    kept: list[Clip] = []
+    for c in sorted(clips, key=lambda c: c.score, reverse=True):
+        dup = False
+        for k in kept:
+            inter = min(c.end, k.end) - max(c.start, k.start)
+            shorter = min(c.end - c.start, k.end - k.start)
+            if shorter > 0 and inter / shorter >= min_overlap:
+                dup = True
+                break
+        if not dup:
+            kept.append(c)
+    return kept
+
+
+def _excerpt(transcript_lines: list[tuple[float, float, str]], start: float, end: float, max_words: int = 70) -> str:
+    words = " ".join(t for a, b, t in transcript_lines if b > start and a < end).split()
+    return " ".join(words[:max_words]) + (" …" if len(words) > max_words else "")
+
+
+def rerank_candidates(candidates: list[Clip], lines: list[tuple[float, float, str]], cfg: HighlightsConfig,
+                      llm: "HighlightProvider", usage: LLMUsage, video_id: str = "") -> list[Clip]:
+    """Re-classement final des candidats de toutes les fenêtres en un appel court : les scores bruts de
+    fenêtres différentes ne sont pas comparables. En cas d'échec, on garde les scores bruts."""
+    items = []
+    for i, c in enumerate(candidates):
+        items.append(f"[{i}] {c.start:.1f}-{c.end:.1f}s · window score {c.score} · title: {c.title} · "
+                     f"hook: {c.hook} · why: {c.reason}\n    transcript: {_excerpt(lines, c.start, c.end)}")
+    system = RERANK_PROMPT.format(grid=SCORING_GRID.format(min_score=cfg.min_score))
+    user = f"{len(candidates)} candidates:\n\n" + "\n".join(items)
+    try:
+        resp = llm.complete(system=system, user=user, schema=RERANK_SCHEMA,
+                            cfg=cfg.model_copy(update={"effort": cfg.rerank_effort}))
+    except Exception as exc:
+        log.warning("%s : re-classement impossible (%s), scores bruts conservés", video_id, exc)
+        return candidates
+    usage.add(resp.usage)
+    _log_usage(video_id, "re-classement", resp.usage)
+    try:
+        ranking = json.loads(resp.text).get("ranking") or []
+        scores = {int(r["id"]): int(r["score"]) for r in ranking}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        log.warning("%s : re-classement illisible, scores bruts conservés", video_id)
+        return candidates
+    if not scores:
+        return candidates
+    out = []
+    for i, c in enumerate(candidates):
+        new_score = scores.get(i, min(c.score, cfg.min_score - 1))  # oublié par le modèle : relégué
+        out.append(Clip(start=c.start, end=c.end, title=c.title, hook=c.hook, description=c.description,
+                        hashtags=c.hashtags, score=max(0, min(100, new_score)), reason=c.reason))
+    return out
+
+
+def _log_usage(video_id: str, what: str, usage: LLMUsage | None) -> None:
+    if usage is None:
+        return
+    log.info("%s : %s — entrée %d, sortie %d, cache lu %d (cache_read_input_tokens), cache écrit %d",
+             video_id, what, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens,
+             usage.cache_creation_tokens)
+
+
+def _call_model(client, cfg: HighlightsConfig, system: str | list[dict], messages: list[dict], schema: dict):
     """Appel streamé (transcriptions longues + réflexion adaptative : évite les timeouts HTTP)."""
     import anthropic
 
     kwargs: dict = dict(
         model=cfg.model, max_tokens=32000, system=system, messages=messages,
-        output_config={"effort": cfg.effort, "format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
+        output_config={"effort": cfg.effort, "format": {"type": "json_schema", "schema": schema}},
     )
     if cfg.fallbacks:
         try:
@@ -320,7 +506,7 @@ def _call_model(client, cfg: HighlightsConfig, system: str | list[dict], message
 
 
 class AnthropicProvider:
-    """Provider Anthropic avec streaming, sortie JSON structurée et Prompt Caching."""
+    """Provider Anthropic : streaming, sortie JSON structurée, points de cache posés par l'appelant."""
 
     def __init__(self, client=None):
         self._client = client
@@ -331,13 +517,9 @@ class AnthropicProvider:
             self._client = anthropic.Anthropic()
         return self._client
 
-    def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
-        sys_payload: str | list[dict] = (
-            [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
-            if cfg.prompt_caching else system
-        )
+    def complete(self, *, system: str, user: UserContent, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
         messages = [{"role": "user", "content": user}]
-        resp = _call_model(self._get_client(), cfg, sys_payload, messages)
+        resp = _call_model(self._get_client(), cfg, system, messages, schema)
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         raw_usage = getattr(resp, "usage", None)
         usage = LLMUsage(
@@ -356,9 +538,60 @@ class AnthropicProvider:
         )
 
 
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+_OPENAI_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
+
+
+class OpenAIProvider:
+    """Provider OpenAI minimal (Chat Completions, sortie JSON stricte), sans dépendance : httpx + OPENAI_API_KEY.
+    OpenAI met en cache automatiquement les préfixes identiques (≥ 1024 tokens) : rien à poser ici."""
+
+    def __init__(self, client=None, api_key: str | None = None):
+        self._client = client
+        self._api_key = api_key
+
+    def complete(self, *, system: str, user: UserContent, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
+        import os
+
+        import httpx
+
+        key = self._api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise RuntimeError("OPENAI_API_KEY absente")
+        body: dict = {
+            "model": cfg.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user_text(user)}],
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": "videocam", "schema": schema, "strict": True}},
+        }
+        if cfg.model.startswith(("o", "gpt-5")):  # modèles de raisonnement
+            body["reasoning_effort"] = _OPENAI_EFFORT[cfg.effort]
+        client = self._client or httpx.Client(timeout=httpx.Timeout(30, read=600))
+        try:
+            r = client.post(OPENAI_URL, json=body, headers={"Authorization": f"Bearer {key}"})
+        finally:
+            if self._client is None:
+                client.close()
+        if r.status_code >= 400:
+            raise RuntimeError(f"OpenAI {r.status_code} : {r.text[:300]}")
+        data = r.json()
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        raw = data.get("usage") or {}
+        cached = int((raw.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        usage = LLMUsage(model=cfg.model, input_tokens=int(raw.get("prompt_tokens") or 0) - cached,
+                         output_tokens=int(raw.get("completion_tokens") or 0), cache_read_tokens=cached, calls=1)
+        stop = {"length": "max_tokens", "stop": "end_turn"}.get(choice.get("finish_reason"), choice.get("finish_reason"))
+        if msg.get("refusal"):
+            stop = "refusal"
+        return LLMResponse(text=msg.get("content") or "", stop_reason=stop, usage=usage)
+
+
 _PROVIDERS: dict[str, Callable[..., HighlightProvider]] = {
     "anthropic": lambda client=None: AnthropicProvider(client=client),
+    "openai": lambda client=None: OpenAIProvider(client=client),
 }
+PROVIDER_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
 
 def register_provider(name: str, factory: Callable[..., HighlightProvider]) -> None:
@@ -382,29 +615,30 @@ def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsCo
     llm = provider or get_provider(cfg.provider, client=client)
     total_dur = meta.duration or transcript.duration
     budget = clip_budget(total_dur, cfg, max_clips)
-    extra = "\n".join(x for x in (cfg.extra_instructions, extra_instructions) if x)
-    system = SYSTEM_PROMPT.format(
-        min_d=cfg.min_duration, max_d=cfg.max_duration, max_clips=budget,
-        lang=cfg.language_hint or f"the video's language ({transcript.language})",
-        extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
-    )
+    system = build_system_prompt(cfg, transcript.language, extra_instructions)
 
     lines = sentence_lines(transcript)
     threshold_s = cfg.chunk_threshold_minutes * 60.0
     if total_dur > threshold_s and len(lines) > 1:
         windows = chunk_sentence_lines(lines, cfg.chunk_window_minutes * 60.0, cfg.chunk_overlap_minutes * 60.0)
-        log.info("%s : vidéo longue (%.0f min), analyse en %d fenêtre(s) glissante(s)",
-                 meta.id, total_dur / 60, len(windows))
-        prompts = [build_user_prompt(meta, transcript, lines=w_lines, window=(w_a, w_b))
-                   for w_a, w_b, w_lines in windows]
     else:
-        prompts = [build_user_prompt(meta, transcript, lines=lines)]
+        windows = [(lines[0][0], lines[-1][1], lines)] if lines else []
+    multi = len(windows) > 1
+    prefix_tokens = estimate_tokens(system + video_context(meta, transcript))
+    cache = should_cache(cfg, len(windows), prefix_tokens)
+    if multi:
+        log.info("%s : vidéo longue (%.0f min), %d fenêtre(s) glissante(s), préfixe commun ~%d tokens%s",
+                 meta.id, total_dur / 60, len(windows), prefix_tokens, ", mis en cache" if cache else "")
 
     raw: list[Clip] = []
-    total_usage = LLMUsage(model=cfg.model)
-    for user_prompt in prompts:
-        resp = llm.complete(system=system, user=user_prompt, schema=CLIP_SCHEMA, cfg=cfg)
+    total_usage = LLMUsage(model=cfg.model, pricing=cfg.pricing or None)
+    for i, (w_a, w_b, w_lines) in enumerate(windows, 1):
+        n = window_budget(budget, w_b - w_a, total_dur, cfg.window_oversample) if multi else budget
+        blocks = build_user_blocks(meta, transcript, max_clips=n, lines=w_lines,
+                                   window=(w_a, w_b) if multi else None, cache=cache)
+        resp = llm.complete(system=system, user=blocks, schema=CLIP_SCHEMA, cfg=cfg)
         total_usage.add(resp.usage)
+        _log_usage(meta.id, f"fenêtre {i}/{len(windows)}", resp.usage)
         if resp.stop_reason == "refusal":
             log.warning("%s : sélection refusée par le modèle (%s)", meta.id, getattr(resp.stop_details, "category", None))
             continue
@@ -416,11 +650,19 @@ def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsCo
             log.error("%s : JSON illisible renvoyé par le modèle", meta.id)
             continue
 
+    candidates = raw
+    if multi and raw:
+        candidates = dedupe_candidates(raw)
+        if cfg.rerank and len(candidates) > 1:
+            candidates = rerank_candidates(candidates, lines, cfg, llm, total_usage, meta.id)
+
     if usage_out is not None:
+        if usage_out.pricing is None and cfg.pricing:
+            usage_out.pricing = cfg.pricing
         usage_out.add(total_usage)
-    if not raw:
+    if not candidates:
         return []
-    clips = refine_clips(raw, transcript, cfg.model_copy(update={"max_clips": budget}))
-    log.info("%s : %d moments proposés, %d retenus (budget %d, coût estimé $%.4f)",
-             meta.id, len(raw), len(clips), budget, total_usage.estimated_cost_usd)
+    clips = refine_clips(candidates, transcript, cfg.model_copy(update={"max_clips": budget}))
+    log.info("%s : %d moments proposés, %d candidats, %d retenus (budget %d, coût estimé $%.4f)",
+             meta.id, len(raw), len(candidates), len(clips), budget, total_usage.estimated_cost_usd)
     return clips

@@ -150,7 +150,10 @@ consommés (entrée, sortie, **cache lu**, **cache écrit**) et le coût estimé
 - `⚠ aucun clip retenu` : l'appel a abouti mais rien n'a dépassé `min_score` ; baisse-le pour voir les scores ;
 - `✘ appel au LLM impossible` : le message donne la cause (clé invalide, modèle inconnu, crédit épuisé...).
 
-Coût : quelques centimes au plus par lancement avec un modèle Sonnet.
+Coût : quelques centimes au plus par lancement avec un modèle Sonnet. Le coût affiché vient de la grille de
+tarifs de `highlights.pricing` (valeurs par défaut : tarifs Anthropic de décembre 2026) ; pour un modèle absent
+de la grille, la commande l'indique et le coût n'est pas estimé. Sur une transcription courte (une seule
+fenêtre), le cache reste à 0 : il ne sert que sur les vidéos découpées en plusieurs fenêtres (> 45 min).
 
 ### Upload : `videocam smoke upload <compte>`
 

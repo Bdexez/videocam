@@ -239,7 +239,7 @@ def test_example_configs_validate_cleanly():
     root = Path(__file__).parent.parent
     w = load_worker_config(root / "config.example.yaml")
     p = load_publisher_config(root / "publisher.example.yaml")
-    assert w.highlights.prompt_caching is True
+    assert w.highlights.prompt_caching == "auto"
     assert w.render.subtitles.safe_zones is True
     assert len(p.accounts) == 3
 

@@ -465,7 +465,7 @@ def test_analytics_sync_endpoints_and_dashboard(tmp_path, monkeypatch):
         assert body["top"][0]["title"] == "Top Viral" and body["top"][0]["views"] == 15000
         buckets = {b["bucket"]: b for b in body["summary"]["by_score"]}
         assert buckets["85+"]["avg_views"] == 15000.0
-        assert buckets["<75"]["avg_views"] == 800.0
+        assert buckets["70-84"]["avg_views"] == 800.0         # tranches de la grille de notation du prompt
 
         # Affichage dans le dashboard
         client.post("/login", data={"token": "secret", "next": "/dashboard"})

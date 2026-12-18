@@ -32,9 +32,17 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
 
 - Claude reçoit la transcription **phrase par phrase** avec les horodatages et la heatmap « moments les
   plus revus » de YouTube : les bornes tombent sur de vraies phrases, recalées ensuite sur les mots ;
-- vidéos très longues (> 45 min) découpées automatiquement en **fenêtres glissantes avec recouvrement** +
-  **Prompt Caching** Anthropic et suivi de la consommation/coût dans `state.db` ;
-- nombre de clips proportionnel à la durée (`minutes_per_clip`), filtrés par score (`min_score`) ;
+- vidéos très longues (> 45 min) découpées en **fenêtres glissantes avec recouvrement** : chaque fenêtre
+  reçoit un budget de clips proportionnel à sa durée, les doublons des zones de recouvrement sont fusionnés,
+  puis un **appel court re-classe** tous les candidats ensemble (les scores bruts de fenêtres différentes
+  ne sont pas comparables) ;
+- **Prompt Caching** effectif : le préfixe commun aux fenêtres d'une vidéo (consignes, grille de notation,
+  métadonnées, description) dépasse le minimum du modèle et porte le point de cache (`prompt_caching: auto`) ;
+  tokens lus/écrits en cache journalisés et coût suivi dans `state.db`, tarifs par modèle dans
+  `highlights.pricing` ;
+- **grille de notation explicite** dans le prompt (85+ exceptionnel, 70-84 publiable, 50-69 moyen...),
+  cohérente avec `min_score: 70` ; nombre de clips proportionnel à la durée (`minutes_per_clip`) ;
+- providers interchangeables : Anthropic (défaut) ou OpenAI (`provider: openai`, `OPENAI_API_KEY`) ;
 - ligne éditoriale globale et par source (`extra_instructions`) ;
 - mise en page automatique : suivi de l'**interlocuteur actif** (mouvement zone bouche/visage),
   **split haut/bas** et **transitions dynamiques crop/split** au sein d'un même clip, sinon fond flouté ;
