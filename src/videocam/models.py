@@ -65,6 +65,7 @@ class VideoMeta:
     heatmap: list[dict] = field(default_factory=list)  # "les plus revus" YouTube, si dispo
     description: str = ""
     local_path: str | None = None                       # source locale (dossier surveillé)
+    license: str | None = None                          # licence déclarée sur YouTube (champ `license` de yt-dlp)
 
     @property
     def is_local(self) -> bool:
@@ -88,6 +89,8 @@ class Clip:
     hook_variants: list[str] = field(default_factory=list)
     # Clip en plusieurs morceaux (mise en place + chute, digression retirée) ; vide = d'un seul tenant
     segments: list[tuple[float, float]] = field(default_factory=list)
+    theme: str = ""                       # sujet du clip en 1 à 3 mots
+    mood: str = ""                        # émotion dominante (MOODS), sert au choix de la musique
 
     @property
     def duration(self) -> float:

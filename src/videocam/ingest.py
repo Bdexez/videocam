@@ -13,13 +13,15 @@ import json
 import logging
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 import yt_dlp
 
-from .config import Channel, IngestConfig, LocalSource, SourcesConfig
+from .config import Channel, IngestConfig, LocalSource, SearchSource, SourcesConfig
 from .models import VideoMeta
 
 log = logging.getLogger(__name__)
@@ -53,11 +55,13 @@ class Entry:
     url: str
 
 
-def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig) -> list[Entry]:
-    """Dernières vidéos longues d'une chaîne ou playlist (extraction « à plat », très rapide)."""
+def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig, *, depth: int | None = None,
+                    keep: Callable[[str], bool] | None = None) -> list[Entry]:
+    """Dernières vidéos longues d'une chaîne ou playlist (extraction « à plat », très rapide). `depth` et
+    `keep` servent au fonds de catalogue : on remonte plus loin en ne gardant que les vidéos pas encore vues."""
     opts = _base_opts(cfg) | {
         "extract_flat": "in_playlist",
-        "playlistend": max(sources.max_videos_per_poll * 3, 10),
+        "playlistend": depth or max(sources.max_videos_per_poll * 3, 10),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(_channel_videos_url(channel.url), download=False)
@@ -69,6 +73,8 @@ def list_new_videos(channel: Channel, sources: SourcesConfig, cfg: IngestConfig)
         if duration and not (sources.min_duration_s <= duration <= sources.max_duration_s):
             continue
         if entry.get("live_status") in {"is_live", "is_upcoming"}:
+            continue
+        if keep is not None and not keep(entry["id"]):
             continue
         out.append(Entry(entry["id"], entry.get("url") or f"https://www.youtube.com/watch?v={entry['id']}"))
         if len(out) >= sources.max_videos_per_poll:
@@ -89,7 +95,40 @@ def fetch_meta(url: str, cfg: IngestConfig) -> VideoMeta:
         upload_date=info.get("upload_date"),
         heatmap=info.get("heatmap") or [],
         description=(info.get("description") or "")[:2000],
+        license=info.get("license") or None,
     )
+
+
+def is_creative_commons(meta: VideoMeta) -> bool:
+    """Licence Creative Commons déclarée par l'auteur (yt-dlp : « Creative Commons Attribution license »)."""
+    return "creative commons" in (meta.license or "").lower()
+
+
+YOUTUBE_SEARCH = "https://www.googleapis.com/youtube/v3/search"
+
+
+def search_creative_commons(src: SearchSource, api_key: str, page_token: str | None = None,
+                            client: httpx.Client | None = None) -> tuple[list[Entry], str | None]:
+    """Vidéos sous licence Creative Commons d'une recherche, par l'API YouTube Data officielle
+    (search.list, 1 unité de quota, 100 appels par jour au plus). Renvoie (vidéos, page suivante)."""
+    params: dict = {"part": "snippet", "type": "video", "videoLicense": "creativeCommon", "q": src.query,
+                    "maxResults": src.max_results, "safeSearch": "strict", "key": api_key}
+    if src.duration != "any":
+        params["videoDuration"] = src.duration
+    if src.lang:
+        params["relevanceLanguage"] = src.lang
+    if page_token:
+        params["pageToken"] = page_token
+    r = (client or httpx).get(YOUTUBE_SEARCH, params=params, timeout=30)
+    if r.status_code >= 400:
+        raise RuntimeError(f"recherche YouTube refusée ({r.status_code}) : {r.text[:300]}")
+    data = r.json()
+    out = []
+    for item in data.get("items") or []:
+        vid = (item.get("id") or {}).get("videoId")
+        if vid and (item.get("snippet") or {}).get("liveBroadcastContent", "none") == "none":
+            out.append(Entry(vid, f"https://www.youtube.com/watch?v={vid}"))
+    return out, data.get("nextPageToken")
 
 
 def is_too_old(meta: VideoMeta, max_age_days: int) -> bool:

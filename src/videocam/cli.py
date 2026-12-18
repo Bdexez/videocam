@@ -51,6 +51,27 @@ def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
 
 
 @app.command()
+def sources(config: Path = ConfigOpt) -> None:
+    """Rendement de chaque source (vidéos traitées, écartées, clips, score) et besoin des comptes."""
+    from .pipeline import Pipeline
+    from .sources import needy_accounts, source_label, source_needed
+
+    pipe = Pipeline(_worker_config(config))
+    status = pipe._refresh_status()
+    needy = needy_accounts(status, pipe.cfg.shipper.max_backlog_days) if status else None
+    srcs = {source_label(s): s for s in [*pipe.cfg.sources.channels, *pipe.cfg.sources.local_dirs,
+                                         *pipe.cfg.sources.searches]}
+    for row in pipe.source_report():
+        src = srcs.get(row["source"])
+        need = "?" if needy is None or src is None else (
+            "oui" if source_needed(src, needy, pipe.cfg.shipper.targets(src.accounts)) else "non")
+        typer.echo(f"• {row['source']} [{row['kind']}, {row['rights']}{', ' + row['niche'] if row['niche'] else ''}]")
+        typer.echo(f"    rendement {row['yield']} · {row['done']} vidéo(s) traitée(s), {row['skipped']} écartée(s), "
+                   f"{row['failed']} en échec · {row['clips']} clip(s), score moyen {row['avg_score'] or '—'} · "
+                   f"besoin : {need}")
+
+
+@app.command()
 def pair(vps_url: str = typer.Argument(..., help="adresse du VPS, ex. https://clips.mondomaine.fr"),
          code: str = typer.Argument(..., help="code affiché sur le tableau de bord (« Appairer un PC »)"),
          name: str = typer.Option(None, help="nom de ce PC sur le tableau de bord (défaut : nom de la machine)"),

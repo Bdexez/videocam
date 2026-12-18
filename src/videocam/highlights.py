@@ -97,7 +97,10 @@ def user_text(user: UserContent) -> str:
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SENTENCE_END = re.compile(r"[.!?…]['\")\]]*$")
-PROMPT_VERSION = "2026-12-textes-v3"   # à changer à chaque modification des prompts (comparaisons `videocam eval`)
+PROMPT_VERSION = "2026-12-theme-v4"   # à changer à chaque modification des prompts (comparaisons `videocam eval`)
+
+# Émotion dominante d'un clip (choix de la musique, séries, statistiques par humeur)
+MOODS = ("funny", "inspiring", "informative", "emotional", "surprising", "tense")
 
 CLIP_SCHEMA: dict = {
     "type": "object",
@@ -119,9 +122,12 @@ CLIP_SCHEMA: dict = {
                     "tiktok_caption": {"type": "string"},
                     "instagram_caption": {"type": "string"},
                     "hook_variants": {"type": "array", "items": {"type": "string"}},
+                    "theme": {"type": "string"},
+                    "mood": {"type": "string", "enum": list(MOODS)},
                 },
                 "required": ["start", "end", "title", "hook", "description", "hashtags", "score", "reason",
-                             "youtube_title", "tiktok_caption", "instagram_caption", "hook_variants"],
+                             "youtube_title", "tiktok_caption", "instagram_caption", "hook_variants", "theme",
+                             "mood"],
                 "additionalProperties": False,
             },
         }
@@ -227,7 +233,9 @@ that invites comments, without hashtags (they are added automatically);
 - instagram_caption: the Instagram Reels caption, one to three sentences (at most 300 characters) that \
 add context or a takeaway, without hashtags;
 - hook_variants: exactly 2 alternative on-screen hooks (at most 7 words each), each with a different \
-angle from hook (question, number, conflict...).{segments}
+angle from hook (question, number, conflict...);
+- theme: the topic of the clip in 1 to 3 words, in the language of the titles;
+- mood: the dominant emotion, one of funny, inspiring, informative, emotional, surprising, tense.{segments}
 {extra}"""
 
 RERANK_PROMPT = """You are a senior short-form video editor. Candidate clips were selected separately \
@@ -495,6 +503,8 @@ def parse_clips(payload: str) -> list[Clip]:
                               tiktok_caption=str(c.get("tiktok_caption") or ""),
                               instagram_caption=str(c.get("instagram_caption") or ""),
                               hook_variants=[str(h) for h in (c.get("hook_variants") or [])],
+                              theme=str(c.get("theme") or "").strip()[:40],
+                              mood=str(c.get("mood") or "") if c.get("mood") in MOODS else "",
                               segments=[(float(g["start"]), float(g["end"])) for g in (c.get("segments") or [])
                                         if isinstance(g, dict) and "start" in g and "end" in g]))
         except (KeyError, TypeError, ValueError):

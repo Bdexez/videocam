@@ -6,17 +6,26 @@ workdir: ./data
 sources:
   channels:
     - url: https://www.youtube.com/@NomDeLaChaine
-      rights: clipping_program    # OBLIGATOIRE : own | clipping_program | permission (sinon source refusée)
+      rights: whitelist           # OBLIGATOIRE : own | whitelist | creative_commons (sinon source refusée)
       lang: fr                    # optionnel : évite la détection de langue
       # max_clips: 6              # surcharge highlights.max_clips pour cette chaîne
       # extra_instructions: "privilégie les punchlines"
       # accounts: [yt-main, tiktok-fr]   # comptes cibles sur le VPS (défaut : shipper.accounts)
       # niche: science                 # thème des clips : un compte avec niche ne reçoit que la sienne
+      # backfill: true                 # rien de neuf ? remonte dans les anciennes vidéos (backfill_depth: 200)
     # - url: https://www.youtube.com/playlist?list=...   # une playlist marche aussi
   local_dirs: []                  # dossiers surveillés (tes propres vidéos), ex. :
   #  - path: /home/moi/Videos/a-decouper
   #    rights: own                 # obligatoire aussi pour un dossier
   #    lang: fr
+  searches: []                    # recherches YouTube Creative Commons (API officielle, YOUTUBE_API_KEY), ex. :
+  #  - query: vulgarisation astronomie
+  #    rights: creative_commons    # seule valeur acceptée : licence revérifiée sur chaque vidéo
+  #    niche: science              # obligatoire : contrôle de niche par un modèle léger avant téléchargement
+  #    lang: fr
+  #    every_hours: 24
+  max_searches_per_day: 20        # l'API limite search.list à 100 appels par jour
+  need_driven: true               # ne traite que les sources qui alimentent un compte en manque de clips
   poll_minutes: 30
   max_videos_per_poll: 3
   min_duration_s: 300

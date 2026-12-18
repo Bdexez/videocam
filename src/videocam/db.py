@@ -53,12 +53,19 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     created_at            REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_video ON llm_usage(video_id);
+
+CREATE TABLE IF NOT EXISTS source_state (
+    key         TEXT PRIMARY KEY,       -- ex. search:<requête>, quota du jour
+    value       TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
 """
 
 
 MIGRATIONS = [
     ("videos", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("clips", "ship_error", "TEXT"),       # raison d'un clip jamais envoyé (MP4 non conforme, refus du VPS)
+    ("videos", "source", "TEXT"),          # source qui a amené la vidéo (rendement par source)
 ]
 
 
@@ -97,16 +104,39 @@ class WorkerDB:
             self.conn.commit()
 
     def set_video(self, video_id: str, url: str, status: str, *, channel: str | None = None,
-                  title: str | None = None, error: str | None = None) -> None:
+                  title: str | None = None, error: str | None = None, source: str | None = None) -> None:
         with self._lock:
             self.conn.execute(
-                """INSERT INTO videos(id, url, channel, title, status, error, updated_at)
-                   VALUES (?,?,?,?,?,?,?)
+                """INSERT INTO videos(id, url, channel, title, status, error, source, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET status=excluded.status, error=excluded.error,
                      channel=COALESCE(excluded.channel, channel), title=COALESCE(excluded.title, title),
-                     updated_at=excluded.updated_at""",
-                (video_id, url, channel, title, status, error, time.time()),
+                     source=COALESCE(excluded.source, source), updated_at=excluded.updated_at""",
+                (video_id, url, channel, title, status, error, source, time.time()),
             )
+            self.conn.commit()
+
+    def source_stats(self) -> dict[str, dict]:
+        """Par source : vidéos traitées, écartées, en échec, clips produits et score moyen."""
+        rows = self.conn.execute(
+            """SELECT v.source,
+                      SUM(v.status='done') AS done, SUM(v.status='skipped') AS skipped,
+                      SUM(v.status='failed') AS failed, MAX(v.updated_at) AS last,
+                      (SELECT COUNT(*) FROM clips c JOIN videos w ON w.id=c.video_id WHERE w.source=v.source) AS clips,
+                      (SELECT AVG(json_extract(c.meta, '$.score')) FROM clips c JOIN videos w ON w.id=c.video_id
+                       WHERE w.source=v.source) AS avg_score
+               FROM videos v WHERE v.source IS NOT NULL GROUP BY v.source""").fetchall()
+        return {r["source"]: dict(r) for r in rows}
+
+    def get_state(self, key: str, default=None):
+        row = self.conn.execute("SELECT value FROM source_state WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set_state(self, key: str, value) -> None:
+        with self._lock:
+            self.conn.execute("""INSERT INTO source_state(key, value, updated_at) VALUES (?,?,?)
+                                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                              (key, json.dumps(value), time.time()))
             self.conn.commit()
 
     def add_clip(self, video_id: str, start: float, end: float, path: Path, meta: dict) -> int:

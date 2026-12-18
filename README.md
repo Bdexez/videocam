@@ -181,10 +181,12 @@ ajouté plus tard, ou une file qui se vide, reçoit les clips éligibles (langue
   portée du contenu non original.
 - **Droits** : publier des extraits de vidéos dont tu n'as pas les droits t'expose aux réclamations
   Content ID, aux retraits pour atteinte au droit d'auteur et à la suppression des comptes. Pour des sources
-  sûres, utilise tes propres vidéos (`local_dirs`), ou des créateurs qui ont un programme de clipping ou qui
-  t'ont donné une autorisation écrite.
-  Chaque source déclare donc obligatoirement `rights: own | clipping_program | permission` ; une source
-  sans ce champ est refusée au chargement de la config, et la valeur suit chaque clip jusqu'au VPS (`meta.rights`).
+  sûres, utilise tes propres vidéos (`local_dirs`), des créateurs qui ont un programme de clipping ou qui
+  t'ont donné une autorisation écrite, ou des vidéos sous licence Creative Commons.
+  Chaque source déclare donc obligatoirement `rights: own | whitelist | creative_commons` (`clipping_program`
+  et `permission` restent acceptés) ; une source sans ce champ est refusée au chargement de la config, et la
+  valeur suit chaque clip jusqu'au VPS (`meta.rights`). Les recherches (`sources.searches`) n'acceptent que
+  `creative_commons`, et la licence est revérifiée sur chaque vidéo avant tout téléchargement.
 
 ## API du publisher
 

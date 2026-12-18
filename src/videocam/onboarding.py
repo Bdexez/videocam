@@ -16,7 +16,7 @@ APP_KEYS = {
     "tiktok": ("TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"),
     "instagram": ("INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"),
 }
-RIGHTS = ("own", "clipping_program", "permission")
+RIGHTS = ("own", "whitelist", "creative_commons", "clipping_program", "permission")
 DEFAULT_PER_DAY = {"youtube": 4, "tiktok": 5, "instagram": 4}
 APP_CONSOLES = {
     "youtube": "https://console.cloud.google.com/apis/credentials (client OAuth « Application Web », API YouTube Data v3 activée)",
@@ -77,8 +77,9 @@ def setup_worker(root: Path, vps_url: str) -> None:
                             default="", show_default=False)
     rights = None
     while channels.strip() and rights not in RIGHTS:
-        rights = typer.prompt("Droits de publication sur ces chaînes : own (tes vidéos), clipping_program (programme "
-                              "de clipping du créateur) ou permission (autorisation écrite)").strip()
+        rights = typer.prompt("Droits de publication sur ces chaînes : own (tes vidéos), whitelist (la chaîne "
+                              "t'a autorisé : programme de clipping, accord écrit) ou creative_commons (licence "
+                              "CC BY vérifiée à chaque vidéo)").strip()
     lang = typer.prompt("Langue des vidéos (fr, en... vide = détection auto)", default="fr")
     cfg["sources"]["channels"] = [{"url": u.strip(), "rights": rights, **({"lang": lang} if lang else {})}
                                   for u in channels.split(",") if u.strip()]

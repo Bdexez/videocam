@@ -118,10 +118,36 @@ durci : système en lecture seule, pas de privilèges). Pour séparer les autres
 du VPS `VIDEOCAM_API_TOKEN` (à recopier dans le `.env` du PC) et `VIDEOCAM_DASHBOARD_PASSWORD` ; tant qu'ils
 sont absents, `VIDEOCAM_TOKEN` sert pour les deux.
 
-Dans `config.yaml`, chaque chaîne et chaque dossier surveillé doit déclarer sur quoi reposent tes droits de
-publication : `rights: own` (tes vidéos), `clipping_program` (programme de clipping du créateur) ou
-`permission` (autorisation écrite). Sans ce champ, la config est refusée au démarrage avec un message qui
-nomme la source.
+Dans `config.yaml` (ou la config centrale du tableau de bord), chaque source doit déclarer sur quoi reposent
+tes droits de publication : `rights: own` (tes vidéos), `whitelist` (la chaîne t'a autorisé : programme de
+clipping, accord écrit) ou `creative_commons` (licence CC BY, vérifiée sur chaque vidéo avant tout
+téléchargement). Les anciens noms `clipping_program` et `permission` restent acceptés et valent `whitelist`.
+Sans ce champ, la config est refusée au démarrage avec un message qui nomme la source.
+
+### Sources automatiques par niche
+
+Donne une `niche` à chaque source et à chaque compte (tableau de bord) : un compte avec niche ne reçoit que
+les clips de sa niche, et le PC ne traite une source que si un compte qu'elle alimente manque de clips
+(`sources.need_driven`), en commençant par celles au meilleur rendement (`videocam sources` : clips par vidéo
+× score moyen, vidéos écartées).
+
+- **Chaînes et playlists autorisées** (`channels`, `rights: own` ou `whitelist`) : ajoute `backfill: true`
+  pour qu'une chaîne remonte dans ses anciennes vidéos (jusqu'à `backfill_depth`) quand rien de neuf ne sort.
+- **Recherches Creative Commons** (`searches`) : le PC interroge l'API YouTube Data officielle
+  (`search.list` filtré sur `videoLicense=creativeCommon`), avec la clé `YOUTUBE_API_KEY` du `.env` (la même
+  que pour les statistiques, §3). Chaque vidéo trouvée est revérifiée (licence lue par yt-dlp) puis passe un
+  contrôle de niche court par un modèle léger, avant tout téléchargement. Le crédit « Source : chaîne — lien
+  (licence CC BY) » est ajouté à chaque publication, même si `credit_source` est désactivé : la licence
+  l'exige. `max_searches_per_day` (20 par défaut) reste sous la limite de 100 recherches par jour de l'API.
+
+```yaml
+sources:
+  searches:
+    - query: vulgarisation astronomie
+      rights: creative_commons
+      niche: science
+      lang: fr
+```
 
 ### PC de rendu : appairage
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import signal
@@ -18,7 +19,15 @@ import httpx
 from . import __version__, ingest
 from .align import align_spans
 from .audiocues import audio_envelope, line_cues
-from .config import Channel, LocalSource, SourceOptions, WorkerConfig, merge_central_config, strip_local_keys
+from .config import (
+    Channel,
+    LocalSource,
+    SearchSource,
+    SourceOptions,
+    WorkerConfig,
+    merge_central_config,
+    strip_local_keys,
+)
 from .db import WorkerDB
 from .hallucinations import clean_transcript
 from .highlights import LLMUsage, select_highlights, sentence_lines
@@ -26,6 +35,15 @@ from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
 from .render import render_clip, validate_output
 from .shipper import Shipper
+from .sources import (
+    needy_accounts,
+    niche_check_enabled,
+    niche_fits,
+    source_key,
+    source_label,
+    source_needed,
+    source_yield,
+)
 from .timing import Timings
 from .transcribe import transcribe
 
@@ -53,6 +71,7 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
         "texts": {k: v for k, v in (("youtube_title", clip.youtube_title), ("tiktok_caption", clip.tiktok_caption),
                                     ("instagram_caption", clip.instagram_caption)) if v},
         "hook_variants": clip.hook_variants,
+        "theme": clip.theme or None, "mood": clip.mood or None,
     }
 
 
@@ -65,6 +84,8 @@ class Pipeline:
         self._stop = threading.Event()
         self._backlog_checked = 0.0
         self._backlogged = False
+        self._status: dict | None = None          # dernier /api/status du VPS (rafraîchi toutes les 5 min)
+        self._warned: set[str] = set()
         # config telle qu'écrite dans le config.yaml local : base de la fusion avec la config centrale
         self._local = cfg.model_dump(mode="json", exclude_unset=True)
         self.config_version: str | None = None    # version de la config centrale appliquée
@@ -86,7 +107,8 @@ class Pipeline:
         return {"name": socket.gethostname(), "version": __version__, "python": platform.python_version(),
                 **self.activity, "last_error": self.last_error, "config_version": self.config_version,
                 "config_error": self.config_error, "encoder": self.cfg.render.encoder,
-                "unshipped": len(self.db.unshipped_clips()), "started_at": self.started_at}
+                "unshipped": len(self.db.unshipped_clips()), "started_at": self.started_at,
+                "sources": self.source_report()[:20]}
 
     def send_heartbeat(self) -> dict | None:
         if not self.shipper:
@@ -158,7 +180,8 @@ class Pipeline:
         if self.db.video_status(meta.id) in {"done", "skipped"} and not force:
             log.info("%s déjà traitée", meta.id)
             return []
-        self.db.set_video(meta.id, meta.url, "pending", channel=meta.channel, title=meta.title)
+        self.db.set_video(meta.id, meta.url, "pending", channel=meta.channel, title=meta.title,
+                          source=source_key(source) if source is not None else None)
         self.db.count_attempt(meta.id)
         self._set_activity("processing", video=meta.title, url=meta.url)
         media = self.root / "media"
@@ -304,30 +327,102 @@ class Pipeline:
 
     # ------------------------------------------------------------------ sources
 
-    def poll_channel(self, channel: Channel) -> None:
+    # ------------------------------------------------------------------ sources
+
+    def plan_sources(self) -> list[SourceOptions]:
+        """Sources à traiter ce tour-ci : à la demande (seulement celles qui alimentent un compte en manque,
+        si le VPS répond), les meilleurs rendements d'abord."""
+        srcs: list[SourceOptions] = [*self.cfg.sources.channels, *self.cfg.sources.local_dirs,
+                                     *self.cfg.sources.searches]
+        stats = self.db.source_stats()
+        status = self._refresh_status() if self.cfg.sources.need_driven else None
+        if status is not None and status.get("accounts") is not None:
+            needy = needy_accounts(status, self.cfg.shipper.max_backlog_days)
+            kept = [s for s in srcs if source_needed(s, needy, self.cfg.shipper.targets(s.accounts))]
+            if len(kept) < len(srcs):
+                log.info("production à la demande : %d source(s) sur %d alimentent un compte en manque",
+                         len(kept), len(srcs))
+            srcs = kept
+        return sorted(srcs, key=lambda s: source_yield(stats.get(source_key(s))), reverse=True)
+
+    def source_report(self) -> list[dict]:
+        stats = self.db.source_stats()
+        rows = []
+        for src in [*self.cfg.sources.channels, *self.cfg.sources.local_dirs, *self.cfg.sources.searches]:
+            st = stats.get(source_key(src)) or {}
+            rows.append({"source": source_label(src), "kind": source_key(src).split(":", 1)[0],
+                         "rights": getattr(src, "rights", None), "niche": src.niche, "done": int(st.get("done") or 0),
+                         "skipped": int(st.get("skipped") or 0), "failed": int(st.get("failed") or 0),
+                         "clips": int(st.get("clips") or 0),
+                         "avg_score": round(st["avg_score"], 1) if st.get("avg_score") else None,
+                         "yield": source_yield(st)})
+        return sorted(rows, key=lambda r: r["yield"], reverse=True)
+
+    def admission_problem(self, meta: VideoMeta, src: SourceOptions) -> str | None:
+        """Raison d'écarter une vidéo avant tout téléchargement (licence, niche), ou None."""
+        if getattr(src, "rights", None) == "creative_commons" and not ingest.is_creative_commons(meta):
+            return f"licence non Creative Commons ({meta.license or 'licence YouTube standard'})"
+        if niche_check_enabled(src) and src.niche:
+            usage = LLMUsage(model=self.cfg.sources.niche_check_model)
+            fits, reason = niche_fits(meta, src.niche, self.cfg.highlights, self.cfg.sources.niche_check_model,
+                                      usage_out=usage)
+            if usage.calls > 0:
+                self.db.set_video(meta.id, meta.url, "pending", channel=meta.channel, title=meta.title,
+                                  source=source_key(src))
+                self.db.record_llm_usage(meta.id, usage.model, calls=usage.calls, input_tokens=usage.input_tokens,
+                                         output_tokens=usage.output_tokens,
+                                         estimated_cost_usd=usage.estimated_cost_usd)
+            if not fits:
+                return f"hors niche « {src.niche} » : {reason}"
+        return None
+
+    def _poll_entries(self, src: SourceOptions, entries: list[ingest.Entry], *, check_age: bool) -> int:
+        """Traite les vidéos nouvelles d'une liste ; renvoie le nombre de vidéos lancées."""
         cfg = self.cfg
-        for entry in ingest.list_new_videos(channel, cfg.sources, cfg.ingest):
-            if self._stop.is_set():
-                return
+        key = source_key(src)
+        started = 0
+        for entry in entries:
+            if self._stop.is_set() or started >= cfg.sources.max_videos_per_poll:
+                break
             if not self.db.should_process(entry.id, cfg.sources.max_attempts):
                 continue
             if self.backlogged():
-                return
+                break
             try:
                 meta = ingest.fetch_meta(entry.url, cfg.ingest)
             except Exception as exc:
                 log.warning("métadonnées indisponibles pour %s : %s", entry.url, exc)
-                self.db.set_video(entry.id, entry.url, "failed", error=str(exc)[:2000])
+                self.db.set_video(entry.id, entry.url, "failed", error=str(exc)[:2000], source=key)
                 self.db.count_attempt(entry.id)
                 continue
-            if ingest.is_too_old(meta, cfg.sources.max_age_days):
-                self.db.set_video(meta.id, meta.url, "skipped", error="trop ancienne")
+            if check_age and ingest.is_too_old(meta, cfg.sources.max_age_days):
+                self.db.set_video(meta.id, meta.url, "skipped", error="trop ancienne", source=key)
                 continue
+            problem = self.admission_problem(meta, src)
+            if problem:
+                log.info("%s écartée : %s", meta.title or meta.id, problem)
+                self.db.set_video(meta.id, meta.url, "skipped", channel=meta.channel, title=meta.title,
+                                  error=problem[:2000], source=key)
+                continue
+            started += 1
             try:
-                self.process_meta(meta, source=channel)
+                self.process_meta(meta, source=src)
             except Exception:
                 log.exception("échec sur %s", entry.url)
             self.ship_pending()
+        return started
+
+    def poll_channel(self, channel: Channel) -> None:
+        cfg = self.cfg
+        started = self._poll_entries(channel, ingest.list_new_videos(channel, cfg.sources, cfg.ingest), check_age=True)
+        if channel.backfill and started == 0 and not self._stop.is_set() and not self.backlogged():
+            older = ingest.list_new_videos(
+                channel, cfg.sources, cfg.ingest, depth=channel.backfill_depth,
+                keep=lambda vid: self.db.should_process(vid, cfg.sources.max_attempts))
+            if older:
+                log.info("%s : rien de neuf, fonds de catalogue (%d vidéo(s) plus anciennes)",
+                         channel.name or channel.url, len(older))
+                self._poll_entries(channel, older, check_age=False)
 
     def poll_local(self, src: LocalSource) -> None:
         cfg = self.cfg
@@ -341,30 +436,71 @@ class Pipeline:
                     return
                 meta = ingest.local_meta(path)
                 if meta.duration < cfg.highlights.min_duration:
-                    self.db.set_video(meta.id, meta.url, "skipped", title=meta.title, error="trop courte")
+                    self.db.set_video(meta.id, meta.url, "skipped", title=meta.title, error="trop courte",
+                                      source=source_key(src))
                     continue
                 self.process_meta(meta, source=src)
             except Exception:
                 log.exception("échec sur %s", path)
             self.ship_pending()
 
+    def poll_search(self, src: SearchSource) -> None:
+        """Recherche Creative Commons : l'API n'est appelée qu'une fois toutes les `every_hours` heures (et
+        `max_searches_per_day` fois par jour en tout) ; les résultats sont traités au fil des tours."""
+        cfg = self.cfg.sources
+        api_key = os.environ.get(cfg.youtube_api_key_env)
+        if not api_key:
+            if "search_key" not in self._warned:
+                self._warned.add("search_key")
+                log.warning("recherches Creative Commons ignorées : %s absente du .env", cfg.youtube_api_key_env)
+            return
+        key = source_key(src)
+        state = self.db.get_state(key, {})
+        pending = [ingest.Entry(**e) for e in state.get("pending", [])]
+        now = time.time()
+        if not pending and now - float(state.get("last") or 0) >= src.every_hours * 3600:
+            day = time.strftime("%Y-%m-%d")
+            quota = self.db.get_state("search_quota", {})
+            used = int(quota.get("n") or 0) if quota.get("day") == day else 0
+            if used >= cfg.max_searches_per_day:
+                log.info("quota de recherches du jour atteint (%d) : %s attendra demain", used, src.query)
+                return
+            entries, next_page = ingest.search_creative_commons(src, api_key, state.get("page"))
+            self.db.set_state("search_quota", {"day": day, "n": used + 1})
+            fresh = [e for e in entries if self.db.should_process(e.id, cfg.max_attempts)]
+            # page déjà vue : la prochaine recherche descend d'une page ; sinon on reste sur celle-ci
+            state = {"last": now, "page": next_page if not fresh else state.get("page"),
+                     "pending": [e.__dict__ for e in fresh]}
+            pending = fresh
+            log.info("recherche « %s » : %d vidéo(s) Creative Commons nouvelle(s)", src.query, len(fresh))
+        if pending:
+            self._poll_entries(src, pending, check_age=False)
+            state["pending"] = [e.__dict__ for e in pending if self.db.should_process(e.id, cfg.max_attempts)]
+        self.db.set_state(key, state)
+
     # ------------------------------------------------------------------ envoi
+
+    def _refresh_status(self) -> dict | None:
+        """État du VPS (files, comptes, prévisions), relu au plus toutes les 5 minutes."""
+        if self.shipper and time.time() - self._backlog_checked > 300:
+            self._backlog_checked = time.time()
+            try:
+                self._status = self.shipper.status()
+            except Exception as exc:
+                log.debug("état du VPS indisponible (%s)", exc)
+                self._status = None
+            limit = self.cfg.shipper.max_backlog_days
+            days = float((self._status or {}).get("backlog_days") or 0.0)
+            was, self._backlogged = self._backlogged, limit > 0 and days > limit
+            if self._backlogged and not was:
+                log.info("file du VPS pleine (%.1f j > %.1f j) : production en pause", days, limit)
+        return self._status
 
     def backlogged(self) -> bool:
         """Contre-pression : inutile de produire si le VPS a déjà plusieurs jours de publications en file."""
-        limit = self.cfg.shipper.max_backlog_days
-        if not self.shipper or limit <= 0:
+        if not self.shipper or self.cfg.shipper.max_backlog_days <= 0:
             return False
-        if time.time() - self._backlog_checked > 300:
-            self._backlog_checked = time.time()
-            try:
-                days = float(self.shipper.status().get("backlog_days") or 0.0)
-            except Exception as exc:
-                log.debug("état du VPS indisponible (%s)", exc)
-                days = 0.0
-            was, self._backlogged = self._backlogged, days > limit
-            if self._backlogged and not was:
-                log.info("file du VPS pleine (%.1f j > %.1f j) : production en pause", days, limit)
+        self._refresh_status()
         return self._backlogged
 
     def ship_pending(self) -> int:
@@ -405,24 +541,21 @@ class Pipeline:
     def run_once(self) -> None:
         self.apply_central_config()
         self.ship_pending()
-        for channel in self.cfg.sources.channels:
+        for src in self.plan_sources():
             if self._stop.is_set():
                 return
+            label = source_label(src)
             try:
-                self._set_activity("scan", source=channel.name or channel.url)
-                self.poll_channel(channel)
+                self._set_activity("scan", source=label)
+                if isinstance(src, Channel):
+                    self.poll_channel(src)
+                elif isinstance(src, LocalSource):
+                    self.poll_local(src)
+                elif isinstance(src, SearchSource):
+                    self.poll_search(src)
             except Exception as exc:
-                self.last_error = f"scan de {channel.url} : {exc}"
-                log.exception("échec du scan de %s", channel.url)
-        for src in self.cfg.sources.local_dirs:
-            if self._stop.is_set():
-                return
-            try:
-                self._set_activity("scan", source=str(src.path))
-                self.poll_local(src)
-            except Exception as exc:
-                self.last_error = f"scan de {src.path} : {exc}"
-                log.exception("échec du scan de %s", src.path)
+                self.last_error = f"scan de {label} : {exc}"
+                log.exception("échec du scan de %s", label)
         self.ship_pending()
         self._set_activity("paused_backlog" if self._backlogged else "idle")
 

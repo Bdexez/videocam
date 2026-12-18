@@ -40,11 +40,18 @@ class SourceOptions(BaseModel):
     extra_instructions: str | None = None  # ligne éditoriale propre à cette source
     accounts: list[str] | None = None     # comptes cibles sur le VPS (None = shipper.accounts)
     niche: str | None = None              # thème des clips de cette source ; un compte avec niche ne reçoit que la sienne
+    # Contrôle court par LLM (titre, description) que la vidéo est bien dans la niche, avant tout téléchargement.
+    # None = activé pour les recherches Creative Commons, désactivé pour les chaînes et dossiers.
+    niche_check: bool | None = None
 
 
-Rights = Literal["own", "clipping_program", "permission"]
-RIGHTS_HELP = ("own (tes propres vidéos), clipping_program (programme de clipping du créateur) "
-               "ou permission (autorisation écrite du créateur)")
+# own : tes vidéos ; whitelist : chaîne qui t'a autorisé (programme de clipping, accord écrit) ;
+# creative_commons : licence CC BY vérifiée vidéo par vidéo avant tout téléchargement.
+# clipping_program et permission (anciens noms) restent acceptés et valent whitelist.
+Rights = Literal["own", "whitelist", "creative_commons", "clipping_program", "permission"]
+WHITELIST_RIGHTS = {"whitelist", "clipping_program", "permission"}
+RIGHTS_HELP = ("own (tes propres vidéos), whitelist (chaîne qui t'a autorisé : programme de clipping, accord "
+               "écrit) ou creative_commons (licence CC BY vérifiée à chaque vidéo)")
 
 
 def _require_rights(data, label: str):
@@ -59,6 +66,10 @@ class Channel(SourceOptions):
     url: str                              # chaîne, onglet /videos /streams /podcasts, ou playlist
     name: str | None = None
     rights: Rights                        # obligatoire : une source sans droits déclarés est refusée
+    # Fonds de catalogue : quand rien de neuf n'est sorti et qu'un compte manque de clips, on remonte
+    # jusqu'à `backfill_depth` vidéos plus anciennes (sans limite d'âge).
+    backfill: bool = False
+    backfill_depth: int = Field(default=200, ge=10, le=2000)
 
     @model_validator(mode="before")
     @classmethod
@@ -81,9 +92,36 @@ class LocalSource(SourceOptions):
     min_age_s: int = 60                   # attend que le fichier ne bouge plus (copie en cours)
 
 
+class SearchSource(SourceOptions):
+    """Recherche de vidéos sous licence Creative Commons par l'API YouTube Data officielle (search.list,
+    videoLicense=creativeCommon) ; la licence est revérifiée sur chaque vidéo avant tout téléchargement."""
+
+    query: str = Field(min_length=2)
+    rights: Literal["creative_commons"]   # seule licence vérifiable vidéo par vidéo
+    niche: str = Field(min_length=1)      # obligatoire : sert au contrôle de niche et au routage
+    max_results: int = Field(default=10, ge=1, le=50)
+    duration: Literal["medium", "long", "any"] = "long"   # medium : 4 à 20 min, long : plus de 20 min
+    every_hours: float = Field(default=24.0, gt=0.0)      # fréquence de la recherche (quota de l'API)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rights_declared(cls, data):
+        if isinstance(data, dict) and data.get("rights") != "creative_commons":
+            raise ValueError(f"recherche {data.get('query') or '?'} : `rights: creative_commons` obligatoire "
+                             "(une recherche ne peut trouver que des vidéos sous licence Creative Commons)")
+        return data
+
+
 class SourcesConfig(BaseModel):
     channels: list[Channel] = Field(default_factory=list)
     local_dirs: list[LocalSource] = Field(default_factory=list)
+    searches: list[SearchSource] = Field(default_factory=list)
+    youtube_api_key_env: str = "YOUTUBE_API_KEY"   # clé de l'API YouTube Data (recherches Creative Commons)
+    max_searches_per_day: int = Field(default=20, ge=0, le=100)  # l'API limite search.list à 100 appels/jour
+    niche_check_model: str = "claude-haiku-5-5"   # modèle léger du contrôle de niche
+    # Production à la demande : on ne traite une source que si un compte qu'elle alimente (niche, langue,
+    # cible) manque de clips ; les sources au meilleur rendement passent d'abord.
+    need_driven: bool = True
     poll_minutes: int = Field(default=30, ge=1)
     max_videos_per_poll: int = Field(default=3, ge=1)
     min_duration_s: int = Field(default=300, ge=0)

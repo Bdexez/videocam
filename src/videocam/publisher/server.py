@@ -931,7 +931,7 @@ class Publisher:
                     week.get(a.name, 0) / max(1.0, min(7.0, (now - rows.get(a.name, {}).get("created_at", 0)) / 86400)),
                     now),
                 "configured": bool(rows.get(a.name, {}).get("configured", 1)),
-                "niche": a.niche,
+                "niche": a.niche, "languages": a.languages,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -1565,6 +1565,11 @@ def worker_page(request: Request, pub: Publisher = Depends(get_publisher)):
             f"{hb['unshipped']} clip(s) à envoyer" if hb.get("unshipped") else "",
         ) if x)
         problems = "".join(f"<br><small>⚠ {esc(str(hb[k]))}</small>" for k in ("config_error", "last_error") if hb.get(k))
+        srcs = hb.get("sources") or []
+        if srcs:
+            problems += "<br><small>Sources (rendement = clips par vidéo × score) : " + " · ".join(
+                f"{esc(str(x.get('source')))} {x.get('yield')} ({x.get('done', 0)} vid., {x.get('clips', 0)} clips"
+                + (f", {x['skipped']} écartées" if x.get("skipped") else "") + ")" for x in srcs[:8]) + "</small>"
         rows.append(f"<tr><td>{_worker_line(w, now)}<br><small>{extra}</small>{problems}</td>"
                     f'<td><button class="btn" onclick="revoke(\'{esc(w["id"])}\')">Révoquer</button></td></tr>')
     cfg = pub.worker_config()

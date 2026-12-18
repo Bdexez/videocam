@@ -117,9 +117,11 @@ def _hashtags(meta: dict, limit: int = 5) -> str:
 
 
 def _credit(meta: dict, enabled: bool) -> str:
-    if not enabled or not meta.get("source_url"):
+    """Crédit de la source. Toujours présent pour une vidéo Creative Commons : la licence CC BY l'exige."""
+    cc = meta.get("rights") == "creative_commons"
+    if not meta.get("source_url") or not (enabled or cc):
         return ""
-    return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}"
+    return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}" + (" (licence CC BY)" if cc else "")
 
 
 def _platform_text(meta: dict, key: str) -> str:
