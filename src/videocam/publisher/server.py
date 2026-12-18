@@ -50,7 +50,7 @@ from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
 from .notify import Notifier
 from .platforms import AccountError, PermanentError
-from .scheduling import account_texts, due_slot, next_slot_time, priority
+from .scheduling import account_texts, due_slot, next_slot_time, niche_matches, priority
 from .store import Store
 
 log = logging.getLogger("videocam.publisher")
@@ -252,6 +252,8 @@ class Publisher:
         self.store.save_account(name, row["platform"], account.model_dump(mode="json"), source="dashboard",
                                 configured=True)
         self.reload_accounts()
+        if account.enabled:
+            self.redistribute(only=name)  # stock prêt avant le premier créneau
         return account
 
     def delete_account(self, name: str) -> int:
@@ -281,12 +283,7 @@ class Publisher:
     def resolve_targets(self, meta: dict) -> list[AccountConfig]:
         """Comptes qui recevront le clip : noms de comptes ou de plateformes demandés par le PC
         (vide = tous), filtrés par langue, puis un seul compte par plateforme si demandé."""
-        wanted = meta.get("accounts") or meta.get("platforms") or []
-        accounts = [a for a in self.cfg.accounts if a.enabled]
-        if wanted:
-            accounts = [a for a in accounts if a.name in wanted or a.platform in wanted]
-        lang = (meta.get("language") or "").lower()
-        accounts = [a for a in accounts if not a.languages or not lang or lang in {x.lower() for x in a.languages}]
+        accounts = [a for a in self.cfg.accounts if a.enabled and self.accepts(a, meta)]
         if not self.cfg.one_account_per_platform:
             return accounts
         sizes = self.store.queue_sizes()
@@ -297,6 +294,71 @@ class Publisher:
             if best is None or load < sizes.get(best.name, 0) / max(best.max_per_day, 1):
                 chosen[a.platform] = a
         return list(chosen.values())
+
+    @staticmethod
+    def accepts(account: AccountConfig, meta: dict) -> bool:
+        """Le clip peut-il aller sur ce compte : cible demandée par le PC (comptes ou plateformes, vide = tous),
+        langue, niche."""
+        wanted = meta.get("accounts") or meta.get("platforms") or []
+        if wanted and account.name not in wanted and account.platform not in wanted:
+            return False
+        lang = (meta.get("language") or "").lower()
+        if account.languages and lang and lang not in {x.lower() for x in account.languages}:
+            return False
+        return niche_matches(account.niche, meta.get("niche"))
+
+    def redistribute(self, now: float | None = None, only: str | None = None) -> dict[str, int]:
+        """Crée des jobs pour les clips de la bibliothèque éligibles, jusqu'à `library.stock_days` jours de
+        publication d'avance par compte : un nouveau compte a un clip prêt à son premier créneau, une file qui
+        se vide se remplit. Respecte langue, niche, âge, cible demandée, un seul compte par plateforme, et
+        ne repropose jamais un clip à un compte qui l'a déjà eu."""
+        if not self.cfg.library.redistribute:
+            return {}
+        now = now or self.clock()
+        platform_of = {r["name"]: r["platform"] for r in self.store.account_rows(include_deleted=True)}
+        platform_of.update({a.name: a.platform for a in self.cfg.accounts})
+        half_life = self.cfg.freshness_half_life_hours
+        created: dict[str, int] = {}
+        with self._enqueue_lock:
+            stock = self.store.stock_sizes()
+            for account in self.cfg.accounts:
+                if not account.enabled or (only and account.name != only):
+                    continue
+                missing = math.ceil(self.cfg.library.stock_days * account.max_per_day) - stock.get(account.name, 0)
+                if missing <= 0:
+                    continue
+                since = now - min(account.max_age_days, self.cfg.library.retention_days) * 86400
+                eligible = []
+                for clip in self.store.redistribution_candidates(account.name, since):
+                    if not self.accepts(account, clip["meta"]):
+                        continue
+                    if self.cfg.one_account_per_platform and any(
+                            platform_of.get(other) == account.platform for other in clip["claimed"]):
+                        continue
+                    if not (self.media_dir / clip["file"]).exists():
+                        continue
+                    eligible.append(clip)
+                eligible.sort(key=lambda c: (priority(c["score"], (now - c["created_at"]) / 3600, half_life),
+                                             c["id"]), reverse=True)
+                initial = "pending_review" if self.requires_approval(account) else "queued"
+                for clip in eligible[:missing]:
+                    self.store.add_job(clip["id"], account.name, status=initial)
+                if eligible[:missing]:
+                    created[account.name] = len(eligible[:missing])
+                    log.info("bibliothèque : %d clip(s) proposé(s) à %s", created[account.name], account.name)
+        return created
+
+    def library_usage(self) -> dict:
+        clips = self.store.library_clips()
+        size = sum(self._file_size(c["file"]) for c in clips)
+        return {"clips": len(clips), "bytes": size, "max_bytes": int(self.cfg.library.max_gb * 1024 ** 3),
+                "retention_days": self.cfg.library.retention_days}
+
+    def _file_size(self, name: str) -> int:
+        try:
+            return (self.media_dir / name).stat().st_size
+        except OSError:
+            return 0
 
     def requires_approval(self, account: AccountConfig) -> bool:
         return self.cfg.require_approval if account.require_approval is None else account.require_approval
@@ -474,6 +536,10 @@ class Publisher:
         """Un tour du planificateur. Renvoie les ids des jobs lancés."""
         now = now or self.clock()
         started: list[int] = []
+        try:
+            self.redistribute(now)
+        except Exception:
+            log.exception("redistribution des clips impossible ce tour-ci")
         for account in self.cfg.accounts:
             if not account.enabled:
                 continue
@@ -625,10 +691,47 @@ class Publisher:
                     updated += 1
         return updated
 
-    def purge_media(self) -> None:
-        for clip in self.store.purgeable_clips(time.time() - 86400):
+    def purge_media(self, now: float | None = None) -> list[int]:
+        """Conservation de la bibliothèque : supprime les clips plus vieux que `library.retention_days` sans
+        publication en attente, puis, au-delà de `library.max_gb`, les plus anciens et les moins bien notés
+        d'abord (score × fraîcheur, demi-vie 7 jours). Un clip en cours d'envoi ou en attente de validation
+        n'est jamais supprimé ; un clip seulement en file l'est en dernier, ses jobs sont alors annulés."""
+        now = now or time.time()
+        lib = self.cfg.library
+        clips = self.store.library_clips()
+        purged: list[int] = []
+
+        def drop(clip: dict, reason: str) -> None:
+            if clip["queued"]:
+                self.store.cancel_clip_jobs(clip["id"], reason)
             (self.media_dir / clip["file"]).unlink(missing_ok=True)
             self.store.mark_purged(clip["id"])
+            purged.append(clip["id"])
+
+        keep = []
+        for clip in clips:
+            idle = not (clip["running"] or clip["reviewing"] or clip["queued"])
+            if idle and clip["created_at"] < now - lib.retention_days * 86400:
+                drop(clip, "conservation dépassée")
+            else:
+                keep.append(clip)
+        sizes = {c["id"]: self._file_size(c["file"]) for c in keep}
+        total, cap = sum(sizes.values()), lib.max_gb * 1024 ** 3
+        if total > cap:
+            order = sorted((c for c in keep if not (c["running"] or c["reviewing"])),
+                           key=lambda c: (bool(c["queued"]), priority(c["score"], (now - c["created_at"]) / 3600,
+                                                                     7 * 24), c["created_at"]))
+            for clip in order:
+                if total <= cap:
+                    break
+                drop(clip, "bibliothèque pleine")
+                total -= sizes[clip["id"]]
+            if total > cap:
+                log.warning("bibliothèque au-dessus de %.1f Go : il ne reste que des clips en cours ou à valider",
+                            lib.max_gb)
+        if purged:
+            log.info("bibliothèque : %d clip(s) supprimé(s) du disque", len(purged))
+        return purged
 
     def loop(self) -> None:
         last_purge = 0.0
@@ -716,7 +819,8 @@ class Publisher:
                 "analytics_error": self.analytics_problem(a) if connected or a.platform == "youtube" else None,
             })
         # Le PC ralentit seulement quand TOUS les comptes actifs ont assez de stock.
-        return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts}
+        return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts,
+                "library": self.library_usage()}
 
 
 # ======================================================================== application FastAPI
@@ -1190,7 +1294,9 @@ async function saveClip(ev, clipId){
         f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
         f'<div class="top"><h1>videocam — publication</h1>'
         f'<form method="post" action="/logout"><button class="btn" type="submit">Déconnexion</button></form></div>'
-        f"<p>Stock minimal : {st['backlog_days']} jour(s)</p>"
+        f"<p>Stock minimal : {st['backlog_days']} jour(s) · Bibliothèque : {st['library']['clips']} clip(s), "
+        f"{st['library']['bytes'] / 1024 ** 3:.2f} / {st['library']['max_bytes'] / 1024 ** 3:.0f} Go, "
+        f"conservés {st['library']['retention_days']:g} jours</p>"
         "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>À valider</th>"
         "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Statistiques</th>"
         "<th>Actions</th></tr>"
@@ -1248,7 +1354,8 @@ def remove_account(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
 
 
 SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglages
-    ("enabled", "Actif", "bool"), ("niche", "Niche (thème du compte)", "str"),
+    ("enabled", "Actif", "bool"), ("niche", "Niche (vide = tous les clips ; sinon seulement ceux de cette niche, séparées par des virgules)",
+                 "str"),
     ("languages", "Langues des clips (vide = toutes)", "list"), ("timezone", "Fuseau horaire", "str"),
     ("slots", "Créneaux HH:MM (vide = répartis dans la plage)", "list"), ("window", "Plage horaire", "list"),
     ("max_per_day", "Publications max par jour", "int"), ("require_approval", "Validation avant publication", "bool"),

@@ -91,7 +91,7 @@ def test_account_crud_api_and_dashboard(tmp_path, monkeypatch):
         page = client.get("/dashboard/accounts/tt-fr?setup=1").text
         assert "Étape 3/3" in page and 'name="niche"' in page and "cuisine" in page and 'name="tiktok_mode"' in page
 
-        server.publisher.enqueue("c.mp4", {"title": "Clip", "score": 70, "accounts": ["tt-fr"]})
+        server.publisher.enqueue("c.mp4", {"title": "Clip", "score": 70, "accounts": ["tt-fr"], "niche": "Cuisine"})
         r = client.delete("/api/accounts/tt-fr", headers=auth)
         assert r.status_code == 200 and r.json()["cancelled_jobs"] == 1
         assert server.publisher.cfg.account("tt-fr") is None

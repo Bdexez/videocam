@@ -147,6 +147,13 @@ base l'emporte). Un compte supprimé depuis le tableau de bord n'est pas réimpo
 avant cette version, « Reconnecter » une fois ajoute le droit de lecture du nom de la chaîne (`youtube.readonly`).
 TikTok n'affiche que le nom public (`display_name`) : le pseudo demanderait le droit `user.info.profile`.
 
+**Bibliothèque et nouveaux comptes.** Les clips reçus restent sur le VPS (`library.retention_days`, 30 jours
+par défaut, plafond `library.max_gb`, 10 Go : au-delà, les plus anciens et les moins bien notés partent d'abord).
+Un compte ajouté reçoit aussitôt les clips éligibles de la bibliothèque (langue, niche, âge, jamais déjà proposés
+à ce compte, un seul compte par plateforme), jusqu'à `library.stock_days` jours de publication d'avance : il a
+un clip prêt à son premier créneau. La même règle remplit, à chaque tour, une file qui se vide. Un compte avec
+une niche ne reçoit que les clips de cette niche : déclare `niche:` sur les sources du `config.yaml` du PC.
+
 Statistiques (`analytics.enabled: true` dans `publisher.yaml`) : `videocam check`, `videocam status`, `/api/status`
 et le tableau de bord (colonne « Statistiques ») signalent tout ce qui les empêche, compte par compte :
 

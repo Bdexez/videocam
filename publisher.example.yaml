@@ -15,6 +15,11 @@ one_account_per_platform: true    # un clip ne part que sur un compte par platef
 require_approval: false           # true = file `pending_review` avant publication (utile pour audit TikTok)
 max_upload_mb: 512                # taille maximale acceptée sur POST /api/clips
 media_url_ttl_seconds: 3600       # expiration des URLs signées /media/<fichier>
+library:                          # bibliothèque de clips du VPS (redistribuée aux comptes ajoutés plus tard)
+  retention_days: 30              # un clip est gardé 30 jours sur le disque (sauf publication en attente)
+  max_gb: 10                      # au-delà, on supprime les plus anciens et les moins bien notés d'abord
+  redistribute: true              # propose les clips éligibles aux nouveaux comptes et aux files qui se vident
+  stock_days: 3                   # d'avance visée par compte, en jours de publication
 
 notifications:
   # discord_webhook_url: https://discord.com/api/webhooks/...

@@ -38,6 +38,7 @@ class SourceOptions(BaseModel):
     max_clips: int | None = None          # None = valeur de highlights.max_clips
     extra_instructions: str | None = None  # ligne éditoriale propre à cette source
     accounts: list[str] | None = None     # comptes cibles sur le VPS (None = shipper.accounts)
+    niche: str | None = None              # thème des clips de cette source ; un compte avec niche ne reçoit que la sienne
 
 
 Rights = Literal["own", "clipping_program", "permission"]
@@ -521,6 +522,15 @@ class AnalyticsConfig(BaseModel):
     youtube_api_key_env: str = "YOUTUBE_API_KEY"
 
 
+class LibraryConfig(BaseModel):
+    """Bibliothèque de clips du VPS : conservation et redistribution vers les comptes."""
+
+    retention_days: float = Field(default=30, gt=0)   # au-delà, le fichier est supprimé (sauf publication en attente)
+    max_gb: float = Field(default=10, gt=0)           # plafond disque : on purge les plus anciens et moins bien notés
+    redistribute: bool = True             # crée des jobs pour les clips éligibles (nouveau compte, file qui se vide)
+    stock_days: float = Field(default=3, gt=0)        # d'avance visée par compte, en jours de publication
+
+
 class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
     login_attempts_per_minute: int = Field(default=5, ge=1)  # échecs de connexion tolérés par IP et par minute
@@ -540,6 +550,7 @@ class PublisherConfig(BaseModel):
     tokens_key_env: str = "VIDEOCAM_TOKENS_KEY"  # clé optionnelle de chiffrement des jetons OAuth au repos
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
+    library: LibraryConfig = Field(default_factory=LibraryConfig)
     accounts: list[AccountConfig] = Field(default_factory=list)
     youtube: YouTubePublish | None = None
     tiktok: TikTokPublish | None = None

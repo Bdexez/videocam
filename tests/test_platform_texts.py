@@ -63,6 +63,7 @@ def test_same_call_produces_texts_that_reach_clip_meta():
     assert m["texts"] == {"youtube_title": "Titre YouTube", "tiktok_caption": "Légende TikTok ?",
                           "instagram_caption": "Légende Insta."}
     assert m["hook_variants"] == ["Variante 1", "Variante 2"]
+    assert m["niche"] is None and clip_meta(meta, c, _transcript(), [], "crop", niche="science")["niche"] == "science"
     legacy = clip_meta(meta, Clip(1, 20, "t", "h", "d", [], 80, "r"), _transcript(), [], "crop")
     assert legacy["texts"] == {} and legacy["hook_variants"] == []
 

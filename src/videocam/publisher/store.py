@@ -181,6 +181,44 @@ class Store:
                                AND j.status IN ('queued','running','pending_review'))""",
             (older_than,))
 
+    def library_clips(self) -> list[dict]:
+        """Clips encore sur le disque, avec leurs jobs actifs (running ne se purge jamais)."""
+        return [dict(r) for r in self._all(
+            """SELECT c.id, c.file, c.score, c.created_at,
+                      (SELECT COUNT(*) FROM jobs j WHERE j.clip_id=c.id AND j.status='running') AS running,
+                      (SELECT COUNT(*) FROM jobs j WHERE j.clip_id=c.id AND j.status='pending_review') AS reviewing,
+                      (SELECT COUNT(*) FROM jobs j WHERE j.clip_id=c.id AND j.status='queued') AS queued
+               FROM clips c WHERE c.purged=0 ORDER BY c.created_at""")]
+
+    def redistribution_candidates(self, account: str, since: float) -> list[dict]:
+        """Clips sur le disque, assez récents, jamais proposés à ce compte ni refusés à la validation ;
+        `claimed` liste les comptes qui l'ont déjà en file, publié ou en échec."""
+        rows = self._all(
+            """SELECT c.id, c.file, c.meta, c.score, c.created_at,
+                      (SELECT GROUP_CONCAT(j.account, char(31)) FROM jobs j WHERE j.clip_id=c.id
+                       AND j.status IN ('queued','pending_review','running','done','failed')) AS claimed
+               FROM clips c
+               WHERE c.purged=0 AND c.created_at >= ?
+                 AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.clip_id=c.id AND j.account=?)
+                 AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.clip_id=c.id AND j.status='rejected')""",
+            (since, account))
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["meta"] = json.loads(d["meta"])
+            d["claimed"] = d["claimed"].split("\x1f") if d["claimed"] else []
+            out.append(d)
+        return out
+
+    def stock_sizes(self) -> dict[str, int]:
+        rows = self._all("""SELECT account, COUNT(*) AS n FROM jobs WHERE status IN ('queued','pending_review')
+                            GROUP BY account""")
+        return {r["account"]: r["n"] for r in rows}
+
+    def cancel_clip_jobs(self, clip_id: int, error: str) -> int:
+        return self._exec("""UPDATE jobs SET status='cancelled', error=?, updated_at=?
+                             WHERE clip_id=? AND status='queued'""", (error, time.time(), clip_id)).rowcount
+
     def mark_purged(self, clip_id: int) -> None:
         self._exec("UPDATE clips SET purged=1 WHERE id=?", (clip_id,))
 

@@ -152,6 +152,9 @@ Débit maximal par jour = somme des `max_per_day` de tes comptes. Pour l'augment
 `one_account_per_platform: true` (par défaut) envoie chaque clip sur un seul compte par plateforme : les
 plateformes pénalisent le même contenu republié sur plusieurs comptes.
 
+Les clips restent dans une bibliothèque sur le VPS (30 jours, 10 Go par défaut, section `library`) : un compte
+ajouté plus tard, ou une file qui se vide, reçoit les clips éligibles (langue, niche, âge) sans attendre le PC.
+
 ## Ce que le système gère seul
 
 - quota YouTube épuisé, plafond Instagram atteint, anti-spam TikTok, jeton expiré : le **compte** est mis

@@ -39,7 +39,7 @@ def slugify(text: str, max_len: int = 40) -> str:
 
 
 def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: list[str], layout: str,
-              rights: str | None = None) -> dict:
+              rights: str | None = None, niche: str | None = None) -> dict:
     source_url = None
     if not meta.is_local:
         source_url = f"{meta.url}&t={int(clip.start)}s" if "?" in meta.url else meta.url
@@ -49,7 +49,7 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
         "hashtags": clip.hashtags, "score": clip.score, "reason": clip.reason,
         "duration": round(clip.duration, 2), "layout": layout,
         "source_url": source_url, "source_channel": meta.channel or None, "source_title": meta.title,
-        "language": transcript.language, "accounts": accounts, "rights": rights,
+        "language": transcript.language, "accounts": accounts, "rights": rights, "niche": niche or None,
         "texts": {k: v for k, v in (("youtube_title", clip.youtube_title), ("tiktok_caption", clip.tiktok_caption),
                                     ("instagram_caption", clip.instagram_caption)) if v},
         "hook_variants": clip.hook_variants,
@@ -136,7 +136,7 @@ class Pipeline:
             if not meta.is_local:
                 downloaded += [p.path for p in parts]
             outputs = self._render_all(meta, clips, parts, transcript, cfg.shipper.targets(opts.accounts),
-                                       rights=getattr(opts, "rights", None))
+                                       rights=getattr(opts, "rights", None), niche=getattr(opts, "niche", None))
             self.db.set_video(meta.id, meta.url, "done")
             return outputs
         except Exception as exc:
@@ -191,7 +191,8 @@ class Pipeline:
         return validate_output(path, self.cfg.render.width, self.cfg.render.height, sh.platform_limits, platforms)
 
     def _render_all(self, meta: VideoMeta, clips: list[Clip], parts: list[MediaPart], transcript: Transcript,
-                    accounts: list[str], rights: str | None = None) -> list[Path]:
+                    accounts: list[str], rights: str | None = None,
+                    niche: str | None = None) -> list[Path]:
         cfg = self.cfg
         words = transcript.words
 
@@ -209,7 +210,8 @@ class Pipeline:
                 shutil.move(out, rejected)
                 raise RuntimeError(f"MP4 non conforme ({rejected}) : {' ; '.join(problems)}")
             clip_id = self.db.add_clip(meta.id, clip.start, clip.end, out,
-                                       clip_meta(meta, clip, transcript, accounts, plan.layout, rights))
+                                       clip_meta(meta, clip, transcript, accounts, plan.layout, rights,
+                                                 niche))
             self.db.record_timings(meta.id, clip_timings.stages, clip_id=clip_id)
             return out
 

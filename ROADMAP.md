@@ -93,7 +93,7 @@ Légende : [x] fait · [ ] à faire
 
 ## 11. Autonomie : « je n'ai qu'à créer des comptes » (lots 1 → 9)
 - [x] Lot 1 : comptes en base (import auto du YAML), ajout / modification / suppression depuis le dashboard, prise en compte à chaud, profil lu à la connexion
-- [ ] Lot 2 : bibliothèque de clips et redistribution vers les nouveaux comptes
+- [x] Lot 2 : bibliothèque de clips (conservation en jours et en Go) et redistribution vers les nouveaux comptes et les files qui se vident
 - [ ] Lot 3 : config du worker centralisée, appairage, battement de cœur, prévision de stock
 - [ ] Lot 4 : sources automatiques par niche (droits déclarés obligatoires)
 - [ ] Lot 5 : passe de montage par compte

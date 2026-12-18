@@ -11,6 +11,7 @@ sources:
       # max_clips: 6              # surcharge highlights.max_clips pour cette chaîne
       # extra_instructions: "privilégie les punchlines"
       # accounts: [yt-main, tiktok-fr]   # comptes cibles sur le VPS (défaut : shipper.accounts)
+      # niche: science                 # thème des clips : un compte avec niche ne reçoit que la sienne
     # - url: https://www.youtube.com/playlist?list=...   # une playlist marche aussi
   local_dirs: []                  # dossiers surveillés (tes propres vidéos), ex. :
   #  - path: /home/moi/Videos/a-decouper

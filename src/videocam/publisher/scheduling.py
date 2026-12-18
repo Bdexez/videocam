@@ -82,6 +82,19 @@ def priority(score: float, age_hours: float, half_life_hours: float) -> float:
     return score * 0.5 ** (max(0.0, age_hours) / half_life_hours)
 
 
+def _niche_words(text: str | None) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return {w.strip() for w in plain.replace(";", ",").split(",") if w.strip()}
+
+
+def niche_matches(account_niche: str | None, clip_niche: str | None) -> bool:
+    """Un compte sans niche reçoit tout ; un compte avec niche ne reçoit que les clips d'une de ses niches
+    (liste séparée par des virgules, sans tenir compte des accents ni des majuscules)."""
+    wanted = _niche_words(account_niche)
+    return not wanted or bool(wanted & _niche_words(clip_niche))
+
+
 # --------------------------------------------------------------------------- légendes
 
 
