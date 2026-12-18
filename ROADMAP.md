@@ -102,5 +102,5 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 7a : yt-dlp à jour avec canari et retour arrière, blocages YouTube détectés (alerte, pause progressive, sans contournement), budget LLM, ménage du disque, alertes d'expiration des connexions, sauvegarde quotidienne chiffrée
 - [x] Lot 7b : `videocam upgrade` (retour arrière), workflow de déploiement du VPS (manuel ou release, tests puis update-vps.sh avec retour arrière), install-worker.sh, image Docker CUDA et mode CPU
 - [x] Lot 8a : quota YouTube partagé par le projet Google (envois comptés, partage équitable, blocage commun), démarches détectées automatiquement (audits TikTok, YouTube, Meta, extension de quota)
-- [ ] Lot 8b : créneaux appris, validation en un geste depuis Telegram
+- [x] Lot 8b : créneaux appris à partir des vues (avec exploration), validation en un geste depuis Telegram (boutons signés, webhook à jeton secret)
 - [ ] Lot 9 : faux serveurs et test de bout en bout

@@ -594,6 +594,9 @@ class AccountConfig(PlatformSchedule):
     # Période d'essai : les N premières publications partent en privé (YouTube private, TikTok SELF_ONLY,
     # Instagram trial reel montré aux non-abonnés seulement), le temps de vérifier le rendu
     trial_posts: int = Field(default=0, ge=0, le=20)
+    # Créneaux appris : une fois assez de publications mesurées, les heures qui font le plus de vues
+    # remplacent `slots` (avec une part d'exploration) ; faute de données, `slots` / `window` restent en vigueur
+    learn_slots: bool = False
     # YouTube
     privacy: Literal["public", "unlisted", "private"] = "public"
     category_id: str = "24"               # Entertainment
@@ -645,6 +648,8 @@ class NotificationConfig(BaseModel):
     worker_offline_minutes: int = Field(default=30, ge=5)   # PC appairé sans battement de cœur depuis N minutes
     notify_on_low_stock: bool = True
     low_stock_days: float = Field(default=1.0, gt=0.0)      # alerte quand un compte sera à sec sous N jours
+    # Telegram : boutons « Publier » / « Refuser » sous chaque clip à valider (webhook déclaré au démarrage)
+    telegram_approvals: bool = True
     notify_on_pause: bool = True
     notify_on_failure: bool = True
     notify_on_empty_queue: bool = True

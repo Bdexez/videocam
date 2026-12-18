@@ -193,6 +193,10 @@ class Store:
             return self.conn.execute(sql, params).fetchall()
 
     # clips -------------------------------------------------------------------
+    def clip_by_id(self, clip_id: int) -> sqlite3.Row | None:
+        rows = self._all("SELECT * FROM clips WHERE id=?", (clip_id,))
+        return rows[0] if rows else None
+
     def clip_by_key(self, clip_key: str) -> sqlite3.Row | None:
         rows = self._all("SELECT * FROM clips WHERE clip_key=?", (clip_key,))
         return rows[0] if rows else None
@@ -628,6 +632,14 @@ class Store:
         rows = self._all("SELECT COUNT(*) AS n FROM jobs WHERE account=? AND status='done' AND published_at >= ?",
                          (account, since))
         return int(rows[0]["n"])
+
+    def views_by_publication(self, account: str, since: float) -> list[tuple[float, int]]:
+        rows = self._all("""SELECT j.published_at, m.views FROM jobs j JOIN metrics m ON m.job_id=j.id
+                            WHERE j.account=? AND j.status='done' AND j.published_at >= ?""", (account, since))
+        return [(float(r["published_at"]), int(r["views"])) for r in rows]
+
+    def pending_jobs_for_clip(self, clip_id: int) -> list[int]:
+        return [r["id"] for r in self._all("SELECT id FROM jobs WHERE clip_id=? AND status='pending_review'", (clip_id,))]
 
     def first_published(self, account: str) -> float | None:
         rows = self._all("SELECT MIN(published_at) AS t FROM jobs WHERE account=? AND status='done'", (account,))

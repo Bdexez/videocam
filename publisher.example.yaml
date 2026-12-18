@@ -39,6 +39,7 @@ notifications:
   notify_on_empty_queue: true
   notify_on_tiktok_draft: true    # mode inbox : brouillon prêt + légende à coller
   daily_summary_hour: null        # ex. 21 pour un résumé quotidien à 21h
+  telegram_approvals: true        # boutons « Publier » / « Refuser » sous chaque clip à valider
   notify_on_worker_offline: true  # PC de rendu appairé sans signe de vie depuis worker_offline_minutes
   worker_offline_minutes: 30
   notify_on_low_stock: true       # un compte sera à sec dans moins de low_stock_days (prévision)

@@ -261,6 +261,18 @@ audit TikTok (seule la visibilité « moi uniquement » est proposée, ou erreur
 (vidéo demandée publique mais mise en privé par YouTube), examen de l'app par Meta (Instagram refuse la
 publication à l'app), extension de quota YouTube (80 % du plafond d'envois atteint).
 
+### Créneaux appris et validation depuis Telegram
+
+Avec « Créneaux appris » (`learn_slots`, activé pour les comptes ajoutés depuis le tableau de bord), dès que
+20 publications ont des statistiques (`analytics.enabled: true`), les heures qui font le plus de vues
+(comparées à la médiane du compte) remplacent les créneaux configurés, espacées d'au moins deux heures et
+dans la plage horaire ; environ un jour sur cinq, un créneau est tiré au hasard pour continuer d'apprendre.
+
+Si Telegram est configuré (`TELEGRAM_BOT_TOKEN` et `notifications.telegram_chat_id`), chaque clip à valider
+arrive avec les boutons « ✅ Publier », « ❌ Refuser » et un lien d'aperçu valable 24 h : un geste suffit. Le VPS
+déclare lui-même son webhook au démarrage (adresse HTTPS obligatoire, jeton secret vérifié à chaque appel) ;
+seuls les boutons venant de ta discussion et signés par le VPS sont acceptés.
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

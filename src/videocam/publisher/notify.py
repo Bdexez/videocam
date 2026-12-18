@@ -74,6 +74,35 @@ class Notifier:
             )
         return delivered
 
+    # ------------------------------------------------------------------ Telegram : validation en un geste
+    def telegram_ready(self) -> bool:
+        return bool(self.cfg.telegram_approvals and self.cfg.telegram_chat_id and self._telegram_token())
+
+    def telegram(self, method: str, payload: dict) -> dict | None:
+        token = self._telegram_token()
+        if not token:
+            return None
+        try:
+            r = httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=10)
+            data = r.json()
+            if not data.get("ok"):
+                log.warning("Telegram %s refusé : %s", method, str(data)[:200])
+            return data
+        except Exception as exc:
+            log.warning("Telegram %s impossible : %s", method, exc)
+            return None
+
+    def send_approval(self, text: str, approve: str, reject: str, preview_url: str | None = None) -> bool:
+        """Message avec deux boutons (données de rappel signées, 64 octets au plus) et un lien d'aperçu."""
+        if not self.telegram_ready():
+            return False
+        keyboard = [[{"text": "✅ Publier", "callback_data": approve}, {"text": "❌ Refuser", "callback_data": reject}]]
+        if preview_url:
+            keyboard.append([{"text": "▶ Aperçu", "url": preview_url}])
+        res = self.telegram("sendMessage", {"chat_id": self.cfg.telegram_chat_id, "text": text[:4000],
+                                            "reply_markup": {"inline_keyboard": keyboard}})
+        return bool(res and res.get("ok"))
+
     def _post(self, channel: str, url: str, payload: dict) -> bool:
         try:
             r = httpx.post(url, json=payload, timeout=10)

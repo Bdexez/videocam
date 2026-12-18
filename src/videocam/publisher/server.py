@@ -50,6 +50,7 @@ from ..config import AccountConfig, PublisherConfig, WorkerConfig, load_publishe
 from ..phash import is_near_duplicate
 from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
+from .learning import learned_slots
 from .notify import Notifier
 from .platforms import AccountError, PermanentError
 from .scheduling import (
@@ -178,6 +179,7 @@ class Publisher:
         self._accounts_lock = threading.RLock()
         self._executors: dict[str, ThreadPoolExecutor] = {}
         self._inflight: dict[str, Future] = {}
+        self._learned: dict[tuple, list[str] | None] = {}
         self.import_yaml_accounts(cfg.accounts)
         self.reload_accounts()
         self.clock = time.time  # remplaçable dans les tests
@@ -244,7 +246,7 @@ class Publisher:
         """Réglages préremplis d'un nouveau compte (étape 3 de l'ajout depuis le dashboard)."""
         per_day = {"youtube": 4, "tiktok": 5, "instagram": 4}.get(platform, 3)
         return {"timezone": self.cfg.timezone, "max_per_day": per_day, "slots": [], "window": ["09:00", "23:00"],
-                "languages": None, "niche": "", "ramp_up_days": 14, "trial_posts": 3}
+                "languages": None, "niche": "", "ramp_up_days": 14, "trial_posts": 3, "learn_slots": True}
 
     def create_account(self, name: str, platform: str) -> AccountConfig:
         if not ACCOUNT_NAME.fullmatch(name):
@@ -605,6 +607,8 @@ class Publisher:
                 initial = "pending_review" if review or self.requires_approval(account) else "queued"
                 self.store.add_job(clip_id, account.name, status=initial)
             jobs = self.store.jobs_for_clip(clip_id)
+        if any(j["status"] == "pending_review" for j in jobs):
+            self.ask_approval(clip_id, meta)
         if review and jobs:
             self.notifier.send("review_needed", f"Clip à valider : {meta.get('title')}",
                                f"La modération demande une relecture ({', '.join(review.get('flags') or []) or '—'}) : "
@@ -710,6 +714,77 @@ class Publisher:
             q = self.youtube_quota()
             if q["uploads"] >= 0.8 * q["uploads_limit"]:
                 self.note_audit("youtube_quota", True, f"{q['uploads']}/{q['uploads_limit']} envois aujourd'hui")
+
+    def learned_slots(self, account: AccountConfig, now: float | None = None) -> list[str] | None:
+        """Créneaux appris du compte (recalculés une fois par jour), ou None tant que les données manquent."""
+        if not account.learn_slots:
+            return None
+        now = now or self.clock()
+        zone = self.zone(account)
+        day = datetime.fromtimestamp(now, zone).date()
+        key = (account.name, day.isoformat(), account.max_per_day)
+        if key not in self._learned:
+            samples = self.store.views_by_publication(account.name, now - 60 * 86400)
+            self._learned[key] = learned_slots(samples, zone, account.max_per_day, account.window,
+                                               max(2, account.min_gap_minutes // 60), day, account.name)
+        return self._learned[key]
+
+    def schedule_for(self, account: AccountConfig, now: float) -> AccountConfig:
+        schedule = self.effective_schedule(account, now)
+        slots = self.learned_slots(account, now)
+        return schedule.model_copy(update={"slots": slots}) if slots else schedule
+
+    # ------------------------------------------------------------------ Telegram
+    def _tg_sig(self, action: str, clip_id: int) -> str:
+        return _hmac_hex(f"tg:{action}:{clip_id}")[:16]
+
+    def telegram_secret(self) -> str:
+        return _hmac_hex("telegram-webhook")[:48]       # caractères permis : [A-Za-z0-9_-]
+
+    def ask_approval(self, clip_id: int, meta: dict) -> bool:
+        """Boutons « Publier » / « Refuser » sur Telegram pour un clip en attente de validation."""
+        if not self.notifier.telegram_ready():
+            return False
+        clip = self.store.clip_by_id(clip_id)
+        preview = self.sign_media_url(clip["file"], ttl_seconds=86400) if clip else None
+        review = meta.get("review") or {}
+        text = (f"À valider : {meta.get('title')}\nScore {meta.get('score')}"
+                + (f" · modération : {review.get('reason')}" if review else ""))
+        return self.notifier.send_approval(text, f"ok:{clip_id}:{self._tg_sig('ok', clip_id)}",
+                                           f"no:{clip_id}:{self._tg_sig('no', clip_id)}", preview)
+
+    def handle_telegram(self, update: dict) -> str | None:
+        """Réponse à un bouton : vérifie la discussion et la signature, puis valide ou refuse le clip."""
+        cq = update.get("callback_query") or {}
+        chat = ((cq.get("message") or {}).get("chat") or {}).get("id")
+        if not cq or str(chat) != str(self.notifier.cfg.telegram_chat_id):
+            return None
+        try:
+            action, raw_id, sig = str(cq.get("data") or "").split(":")
+            clip_id = int(raw_id)
+        except ValueError:
+            return None
+        if action not in ("ok", "no") or not hmac.compare_digest(sig, self._tg_sig(action, clip_id)):
+            return None
+        jobs = self.store.pending_jobs_for_clip(clip_id)
+        done = sum(1 for j in jobs if (self.store.approve(j) if action == "ok" else self.store.reject(j)))
+        answer = (f"{'Validé' if action == 'ok' else 'Refusé'} ({done} compte(s))" if done
+                  else "Déjà traité")
+        self.notifier.telegram("answerCallbackQuery", {"callback_query_id": cq.get("id"), "text": answer})
+        msg = cq.get("message") or {}
+        if msg.get("message_id"):
+            self.notifier.telegram("editMessageText", {"chat_id": chat, "message_id": msg["message_id"],
+                                                       "text": f"{msg.get('text') or ''}\n→ {answer}"[:4000]})
+        log.info("clip %d %s depuis Telegram (%d job(s))", clip_id, "validé" if action == "ok" else "refusé", done)
+        return answer
+
+    def register_telegram_webhook(self) -> bool:
+        if not (self.notifier.telegram_ready() and self.cfg.public_base_url.startswith("https://")):
+            return False
+        res = self.notifier.telegram("setWebhook", {
+            "url": f"{self.cfg.public_base_url.rstrip('/')}/telegram/webhook", "secret_token": self.telegram_secret(),
+            "allowed_updates": ["callback_query"]})
+        return bool(res and res.get("ok"))
 
     def in_trial(self, account: AccountConfig) -> bool:
         return account.trial_posts > 0 and self.store.published_count(account.name) < account.trial_posts
@@ -951,7 +1026,7 @@ class Publisher:
             zone = self.zone(account)
             local_now = datetime.fromtimestamp(now, zone)
             used = [(r["slot_at"], r["published_at"]) for r in self.store.used_slots(account.name, now - 2 * 86400)]
-            slot = due_slot(self.effective_schedule(account, now), local_now, used,
+            slot = due_slot(self.schedule_for(account, now), local_now, used,
                             self.store.last_published(account.name))
             if slot is None:
                 continue
@@ -1218,6 +1293,7 @@ class Publisher:
                 "niche": a.niche, "languages": a.languages,
                 "edit": {"watermark": a.watermark, "music": a.music, "subtitles_lang": a.subtitles_lang},
                 "effective_max_per_day": self.effective_schedule(a, now).max_per_day,
+                "learned_slots": self.learned_slots(a, now),
                 "trial_left": max(0, a.trial_posts - self.store.published_count(a.name)) if a.trial_posts else 0,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
@@ -1287,6 +1363,7 @@ async def lifespan(_: FastAPI):
     publisher = Publisher(cfg)
     worker = threading.Thread(target=publisher.loop, name="publisher", daemon=True)
     worker.start()
+    threading.Thread(target=publisher.register_telegram_webhook, name="telegram", daemon=True).start()
     yield
     publisher.stop()
 
@@ -1577,6 +1654,8 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         mode_tag = " <small>(validation)</small>" if a.get("require_approval") else ""
         if a.get("trial_left"):
             mode_tag += f" <small>(essai : {a['trial_left']} publication(s) privée(s))</small>"
+        if a.get("learned_slots"):
+            mode_tag += f" <small>(créneaux appris : {', '.join(a['learned_slots'])})</small>"
         if a.get("effective_max_per_day") and a["effective_max_per_day"] < a["max_per_day"]:
             mode_tag += f" <small>(démarrage : {a['effective_max_per_day']}/{a['max_per_day']} par jour)</small>"
         if a.get("tiktok_mode") == "inbox":
@@ -1792,6 +1871,15 @@ class ConfigBody(BaseModel):
     yaml: str
 
 
+@app.post("/telegram/webhook")
+def telegram_webhook(update: dict = Body(...), x_telegram_bot_api_secret_token: str = Header(default=""),
+                     pub: Publisher = Depends(get_publisher)) -> dict:
+    if not hmac.compare_digest(x_telegram_bot_api_secret_token, pub.telegram_secret()):
+        raise HTTPException(401, "secret Telegram invalide")
+    pub.handle_telegram(update)
+    return {"ok": True}
+
+
 @app.post("/api/worker/pairing-code", dependencies=[Depends(check_token)])
 def worker_pairing_code(pub: Publisher = Depends(get_publisher)) -> dict:
     return pub.pairing_code()
@@ -1956,6 +2044,7 @@ SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglage
     ("subtitles_lang", "Sous-titres et légendes traduits dans cette langue (ex. en ; vide = langue du clip)", "str"),
     ("ramp_up_days", "Démarrage en douceur : jours pour atteindre le maximum par jour (0 = tout de suite)", "int"),
     ("trial_posts", "Période d'essai : premières publications en privé", "int"),
+    ("learn_slots", "Créneaux appris (heures qui font le plus de vues, dès 20 publications mesurées)", "bool"),
 ]
 PLATFORM_FIELDS = {
     "youtube": [("privacy", "Confidentialité (public, unlisted, private)", "str")],
