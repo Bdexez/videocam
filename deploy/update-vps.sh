@@ -27,6 +27,7 @@ healthy() {
 
 install_from() {
   rsync -a --delete "${EXCLUDES[@]}" "$1/" "$DEST/"
+  mkdir -p "$DEST/publisher-data"   # seul dossier inscriptible du service durci (ReadWritePaths)
   "$DEST/.venv/bin/pip" install -q "$DEST[publisher]"
   chown -R videocam:videocam "$DEST"
   install -m 644 "$DEST/deploy/videocam-publisher.service" /etc/systemd/system/videocam-publisher.service
