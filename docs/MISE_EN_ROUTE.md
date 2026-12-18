@@ -364,11 +364,36 @@ de Whisper sont gardés et un avertissement est journalisé.
 
 ## 9. Lancement
 
+Sur le PC (Ubuntu/Debian, avec ou sans GPU NVIDIA), une seule commande installe tout, appaire le PC avec le
+code du tableau de bord et lance le service :
+
+```bash
+git clone https://github.com/Bdexez/videocam ~/delivery/videocam && cd ~/delivery/videocam
+bash deploy/install-worker.sh https://clips.mondomaine.fr K7Q2-M9XD
+```
+
+Sans installer Python sur la machine : `deploy/Dockerfile.worker` (image CUDA 12 + cuDNN, NVENC par le pilote de
+l'hôte) ou, sans GPU, la même image construite avec `--build-arg BASE=ubuntu:24.04` ; voir
+`deploy/docker-compose.worker.yml`. Le `.env` du conteneur contient `VIDEOCAM_VPS_URL`, `VIDEOCAM_WORKER_TOKEN`
+et `ANTHROPIC_API_KEY`.
+
 ```bash
 videocam doctor           # ffmpeg, GPU, clés, VPS joignable
 videocam process "https://www.youtube.com/watch?v=..."    # un premier test
-systemctl --user enable --now videocam-worker             # puis en continu (deploy/videocam-worker.service)
 ```
+
+### Mises à jour
+
+- **PC** : `videocam upgrade` récupère la dernière version (git), réinstalle, vérifie qu'elle se charge et
+  redémarre le service ; si quelque chose échoue, il revient à la version précédente. `--ref v1.2.0` pour une
+  version précise.
+- **VPS** : workflow GitHub « Déploiement du VPS » (onglet Actions, bouton *Run workflow*, ou publication d'une
+  release ; jamais sur un simple push). Il lance les tests, envoie le code par SSH puis `deploy/update-vps.sh`
+  sauvegarde le code en place, installe, redémarre et vérifie `/health`, avec retour à l'ancienne version en
+  cas d'échec. La base, le `.env` et `publisher.yaml` ne sont pas touchés ; les migrations se font seules.
+  Une fois : crée sur le VPS un utilisateur avec sudo et une clé SSH dédiée, puis ajoute dans les secrets du
+  dépôt `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` et `VPS_KNOWN_HOSTS` (sortie de `ssh-keyscan <domaine>`).
+  Sans GitHub : copie le dépôt sur le VPS et lance `sudo bash deploy/update-vps.sh` depuis cette copie.
 
 Le PC surveille les sources, produit les clips et les envoie ; le VPS les publie à chaque créneau et met en
 pause les comptes qui atteignent un quota. `videocam status` résume l'état à tout moment.

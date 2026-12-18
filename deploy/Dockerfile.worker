@@ -1,0 +1,36 @@
+# Worker videocam en conteneur.
+# GPU (défaut) : image CUDA 12 + cuDNN 9 (faster-whisper), NVENC fourni par le pilote de l'hôte via le
+# NVIDIA Container Toolkit.
+#   docker build -f deploy/Dockerfile.worker -t videocam-worker .
+#   docker run -d --gpus all --restart unless-stopped -v videocam-data:/data --env-file .env videocam-worker
+# CPU (sans GPU) : même fichier, autre image de base ; la transcription passe en int8 et l'encodage en x264.
+#   docker build -f deploy/Dockerfile.worker --build-arg BASE=ubuntu:24.04 -t videocam-worker:cpu .
+# Le .env contient VIDEOCAM_VPS_URL et VIDEOCAM_WORKER_TOKEN (écrits par `videocam pair`) et ANTHROPIC_API_KEY ;
+# sans config.yaml dans /data, la config centrale du VPS est utilisée.
+ARG BASE=nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04
+FROM ${BASE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \
+    PATH=/opt/venv/bin:$PATH
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg fontconfig ca-certificates curl \
+ && (apt-get install -y --no-install-recommends fonts-montserrat || true) \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --uid 1000 videocam
+COPY pyproject.toml README.md /app/
+COPY src /app/src
+# venv appartenant à l'utilisateur du service : yt-dlp peut s'y mettre à jour seul (canari, retour arrière)
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/venv/bin/pip install --no-cache-dir "/app[worker]" \
+ && chown -R videocam:videocam /opt/venv
+
+USER videocam
+WORKDIR /data
+VOLUME ["/data"]
+ENTRYPOINT ["videocam"]
+CMD ["run", "--config", "/data/config.yaml"]

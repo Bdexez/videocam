@@ -50,6 +50,30 @@ def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
     Pipeline(_worker_config(config)).run_forever()
 
 
+@app.command()
+def upgrade(role: str = typer.Option("worker", help="worker (PC) ou publisher"),
+            ref: str = typer.Option(None, help="branche, tag ou commit (défaut : dernière version de la branche)"),
+            restart: bool = typer.Option(True, help="redémarre le service après la mise à jour"),
+            root: Path = typer.Option(Path("."), help="dossier du clone git")) -> None:
+    """Met à jour le code (git), réinstalle, vérifie et redémarre ; revient en arrière si quelque chose échoue."""
+    from .upgrade import UpgradeError
+    from .upgrade import upgrade as do_upgrade
+
+    try:
+        res = do_upgrade(root.resolve(), role, ref, restart)
+    except UpgradeError as exc:
+        typer.echo(f"Mise à jour impossible : {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if res["action"] == "none":
+        typer.echo(f"Déjà à jour ({res['current'][:8]}).")
+    elif res["action"] == "rolled_back":
+        typer.echo(f"Mise à jour annulée, retour à {res['previous'][:8]} : {res['detail']}", err=True)
+        raise typer.Exit(1)
+    else:
+        typer.echo(f"Mis à jour : {res['previous'][:8]} -> {res['current'][:8]}"
+                   + (", service redémarré." if res["restarted"] else ". Redémarre le service pour en profiter."))
+
+
 @app.command("restore-backup")
 def restore_backup_cmd(backup: Path = typer.Argument(..., help="fichier publisher-AAAAMMJJ-HHMMSS.db.enc"),
                        out: Path = typer.Argument(Path("publisher-restaure.db"), help="base déchiffrée à écrire"),
