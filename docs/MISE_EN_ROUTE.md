@@ -199,6 +199,20 @@ le visage de celui qui parle, au lieu de se fier seulement au mouvement des lèv
 Sans l'un ou l'autre, le rendu continue sans diarisation (avertissement dans les journaux). Teste sur une
 vidéo avec `videocam preview <url> --layout crop` et compare avec `diarization: false`.
 
+### Optionnel : alignement forcé des mots
+
+`transcribe.forced_alignment: true` réaligne, pour les seuls passages retenus par la sélection, les mots de
+Whisper sur l'audio avec un modèle CTC (ctc-forced-aligner) : les bornes des mots, donc les coupes et les
+sous-titres, deviennent plus précises. Avant de l'activer :
+
+- `pip install -e ".[worker,align]"` installe la bibliothèque depuis son dépôt git ;
+- **le premier passage télécharge le modèle MMS par défaut (de l'ordre du Go)** ;
+- **la licence de ce modèle est CC-BY-NC 4.0 (usage non commercial)** : à vérifier si tes shorts sont
+  monétisés.
+
+En cas de souci (bibliothèque absente, langue non prise en charge, nombre de mots différent), les timestamps
+de Whisper sont gardés et un avertissement est journalisé.
+
 ## 9. Lancement
 
 ```bash

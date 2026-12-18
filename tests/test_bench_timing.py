@@ -132,7 +132,7 @@ def test_bench_cli_runs_a_case_and_compares(tmp_path):
     conf = tmp_path / "config.yaml"
     conf.write_text(f"workdir: {tmp_path / 'data'}\nrender:\n  encoder: x264\n", encoding="utf-8")
     out = tmp_path / "apres.json"
-    res = CliRunner().invoke(app, ["bench", "--config", str(conf), "-c", "son_coupe", "--out", str(out)])
+    res = CliRunner().invoke(app, ["bench", "--config", str(conf), "-k", "son_coupe", "--out", str(out)])
     assert res.exit_code == 0, res.output
     report = json.loads(out.read_text())
     case = report["cases"][0]
@@ -146,10 +146,10 @@ def test_bench_cli_runs_a_case_and_compares(tmp_path):
     before["commit"], before["cases"][0]["total_s"] = "avant", 99.0
     old = tmp_path / "avant.json"
     old.write_text(json.dumps(before))
-    res = CliRunner().invoke(app, ["bench", "--config", str(conf), "-c", "son_coupe", "--compare", str(old),
+    res = CliRunner().invoke(app, ["bench", "--config", str(conf), "-k", "son_coupe", "--compare", str(old),
                                    "--markdown", "--out", str(tmp_path / "x.json")])
     assert res.exit_code == 0 and "| son_coupe |" in res.output and "99.00 →" in res.output
-    assert CliRunner().invoke(app, ["bench", "--config", str(conf), "-c", "inconnu"]).exit_code != 0
+    assert CliRunner().invoke(app, ["bench", "--config", str(conf), "-k", "inconnu"]).exit_code != 0
 
 
 def test_bench_cases_cover_the_spec():

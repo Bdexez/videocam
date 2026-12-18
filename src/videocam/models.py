@@ -10,6 +10,7 @@ class Word:
     start: float
     end: float
     text: str
+    probability: float | None = None      # confiance Whisper (absente des anciens caches)
 
 
 @dataclass
@@ -18,6 +19,7 @@ class Segment:
     end: float
     text: str
     words: list[Word] = field(default_factory=list)
+    no_speech_prob: float | None = None   # probabilité Whisper que le segment soit du silence
 
 
 @dataclass
@@ -44,6 +46,7 @@ class Transcript:
                     end=s["end"],
                     text=s["text"],
                     words=[Word(**w) for w in s.get("words", [])],
+                    no_speech_prob=s.get("no_speech_prob"),
                 )
                 for s in d["segments"]
             ],
@@ -83,6 +86,8 @@ class Clip:
     tiktok_caption: str = ""
     instagram_caption: str = ""
     hook_variants: list[str] = field(default_factory=list)
+    # Clip en plusieurs morceaux (mise en place + chute, digression retirée) ; vide = d'un seul tenant
+    segments: list[tuple[float, float]] = field(default_factory=list)
 
     @property
     def duration(self) -> float:

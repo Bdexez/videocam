@@ -208,6 +208,48 @@ def plan_word_cuts(words: list[Word], duration: float, min_gap: float, keep_s: f
     return compute_kept_segments(duration, silences, keep_s=keep_s), kept_words
 
 
+def ordered_pieces(kept: list[tuple[float, float]], spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Morceaux de la timeline finale, dans l'ordre de `spans` (qui peut revenir en arrière : cold open),
+    chacun réduit aux parties gardées par les jump-cuts (`kept`, triés)."""
+    out: list[tuple[float, float]] = []
+    for sa, sb in spans:
+        for ka, kb in kept:
+            a, b = max(sa, ka), min(sb, kb)
+            if b - a >= 0.05:
+                out.append((round(a, 4), round(b, 4)))
+    return out
+
+
+def timeline_words(words: list[Word], pieces: list[tuple[float, float]]) -> list[Word]:
+    """Mots recalés sur la timeline finale ; un mot repris deux fois (cold open) apparaît deux fois."""
+    out: list[Word] = []
+    acc = 0.0
+    for a, b in pieces:
+        for w in words:
+            overlap = min(b, w.end) - max(a, w.start)
+            if overlap > 0.5 * max(w.end - w.start, 0.01):
+                ns = round(acc + max(0.0, w.start - a), 3)
+                ne = round(acc + min(b, w.end) - a, 3)
+                out.append(Word(start=ns, end=max(ne, round(ns + 0.05, 3)), text=w.text))
+        acc += b - a
+    return out
+
+
+def cold_open_span(words: list[Word], duration: float, target_s: float = 2.5) -> tuple[float, float] | None:
+    """Les 2 à 3 dernières secondes de la chute (temps du clip), commencées sur un début de mot, de
+    préférence un début de phrase. None s'il n'y a pas assez de mots."""
+    tail = [w for w in words if w.end <= duration + 0.05]
+    if len(tail) < 2:
+        return None
+    end = min(duration, tail[-1].end + 0.15)
+    cands = [i for i, w in enumerate(tail) if 2.0 <= end - w.start <= 3.0]
+    if not cands:
+        return None
+    sentence = [i for i in cands if i > 0 and tail[i - 1].text.rstrip().endswith((".", "!", "?", "…"))]
+    i = min(sentence or cands, key=lambda k: abs(end - tail[k].start - target_s))
+    return (round(max(0.0, tail[i].start - 0.05), 3), round(end, 3))
+
+
 def remap_time(t: float, kept: list[tuple[float, float]]) -> float:
     """Projette un instant d'origine dans la timeline compactée après jump-cuts."""
     acc = 0.0
@@ -410,13 +452,23 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
 
             c_words = [w for w in all_words if not (normalize_word(w.text) in fillers and cut_out(w))]
         kept = guarded
+    # Clip en 2 morceaux (digression retirée) et cold open (la chute jouée avant le début) : la timeline
+    # finale peut revenir en arrière, les sous-titres suivent chaque morceau
+    spans = [(round(a - clip.start, 3), round(b - clip.start, 3)) for a, b in clip.segments] or [(0.0, duration)]
+    spans[0], spans[-1] = (0.0, spans[0][1]), (spans[-1][0], duration)  # pré/post-roll des coupes précises gardés
+    if len(spans) == 1:
+        spans = [(0.0, duration)]
+    cold = cold_open_span(c_words, duration, cfg.cold_open_s) if cfg.cold_open else None
+    reordered = bool(clip.segments) or cold is not None
+    if reordered:
+        kept = ordered_pieces(kept, ([cold] if cold else []) + spans)
     if len(kept) > 1:  # bornes sur la grille des images : audio et vidéo gardent exactement la même durée
         kept = [(round(round(a * cfg.fps) / cfg.fps, 4), round(round(b * cfg.fps) / cfg.fps, 4)) for a, b in kept]
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
 
     if has_jump_cuts:
-        c_words = remap_words(c_words, kept)
+        c_words = timeline_words(c_words, kept) if reordered else remap_words(c_words, kept)
 
     stem = out.stem
     ass_name, cmd_name = f"{stem}.ass", None

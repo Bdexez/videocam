@@ -10,7 +10,9 @@ from contextlib import contextmanager
 VIDEO_STAGES = {
     "download_audio": "téléchargement audio",
     "transcribe": "transcription",
+    "audio_cues": "indicateurs audio",
     "llm": "appel LLM",
+    "align": "alignement forcé",
     "download_sections": "téléchargement des passages",
 }
 CLIP_STAGES = {

@@ -5,6 +5,7 @@ sont ensuite recalées sur les mots réels pour ne jamais couper au milieu d'une
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -129,6 +130,20 @@ CLIP_SCHEMA: dict = {
     "additionalProperties": False,
 }
 
+SEGMENT_CLIP_SCHEMA: dict = copy.deepcopy(CLIP_SCHEMA)
+SEGMENT_CLIP_SCHEMA["properties"]["clips"]["items"]["properties"]["segments"] = {
+    "type": "array",
+    "items": {"type": "object", "properties": {"start": {"type": "number"}, "end": {"type": "number"}},
+              "required": ["start", "end"], "additionalProperties": False},
+}
+SEGMENT_CLIP_SCHEMA["properties"]["clips"]["items"]["required"].append("segments")
+
+
+def clip_schema(cfg: HighlightsConfig) -> dict:
+    """Schéma de réponse : celui d'origine, ou avec `segments` si highlights.multi_segment."""
+    return SEGMENT_CLIP_SCHEMA if cfg.multi_segment else CLIP_SCHEMA
+
+
 RERANK_SCHEMA: dict = {
     "type": "object",
     "properties": {
@@ -145,6 +160,18 @@ RERANK_SCHEMA: dict = {
     "required": ["ranking"],
     "additionalProperties": False,
 }
+
+AUDIO_CUES_PROMPT = """- Some transcript lines end with audio cues in braces: "loud +N dB" (peak volume N dB above the \
+speaker's usual peak), "fast xN" / "slow xN" (speech rate compared with the usual rate), "reaction N s" \
+(loud sound without speech right after the line: probably laughter or applause). They signal energy and \
+audience reaction; use them as hints and confirm them with the content.
+"""
+
+SEGMENTS_PROMPT = """
+- segments: usually an empty list. Only when a digression in the middle weakens an otherwise great moment, \
+return exactly 2 segments [{"start", "end"}, {"start", "end"}]: the setup, then the payoff, both inside \
+start-end, on line boundaries, each at least 4 seconds; what lies between them is cut. Their total \
+duration must respect the duration limits; start is the first segment's start, end the last one's end."""
 
 SCORING_GRID = """Scoring grid (score = short-form potential, 0-100). Use the whole scale and stay consistent \
 from one video to the next:
@@ -186,7 +213,7 @@ Rules:
 line, end = the end of a line. Each transcript line is one sentence.
 - A clip may span several consecutive lines; do not stitch distant parts together.
 - The user message states how many clips you may return at most. Best first.
-
+{signals}
 Writing (in {lang}):
 - title: at most 70 characters, curiosity-driven but truthful, no emoji spam;
 - hook: on-screen text for the first seconds, at most 7 words;
@@ -200,7 +227,7 @@ that invites comments, without hashtags (they are added automatically);
 - instagram_caption: the Instagram Reels caption, one to three sentences (at most 300 characters) that \
 add context or a takeaway, without hashtags;
 - hook_variants: exactly 2 alternative on-screen hooks (at most 7 words each), each with a different \
-angle from hook (question, number, conflict...).
+angle from hook (question, number, conflict...).{segments}
 {extra}"""
 
 RERANK_PROMPT = """You are a senior short-form video editor. Candidate clips were selected separately \
@@ -233,8 +260,12 @@ def sentence_lines(transcript: Transcript, max_words: int = 28, gap: float = 0.6
     return lines
 
 
-def format_lines(lines: list[tuple[float, float, str]]) -> str:
-    return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" for a, b, t in lines)
+def format_lines(lines: list[tuple[float, float, str]], cues: dict[tuple[float, float], str] | None = None) -> str:
+    """Une ligne par phrase ; `cues` : indicateurs audio (audiocues.line_cues) ajoutés en fin de ligne."""
+    if not cues:
+        return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" for a, b, t in lines)
+    return "\n".join(f"[{a:.1f}-{b:.1f}] {t}" + (f" {cues[(round(a, 1), round(b, 1))]}"
+                                                 if (round(a, 1), round(b, 1)) in cues else "") for a, b, t in lines)
 
 
 def format_transcript(transcript: Transcript) -> str:
@@ -299,19 +330,21 @@ def video_context(meta: VideoMeta, transcript: Transcript, description_chars: in
 
 
 def window_prompt(lines: list[tuple[float, float, str]], max_clips: int, total_dur: float,
-                  window: tuple[float, float] | None = None) -> str:
+                  window: tuple[float, float] | None = None,
+                  cues: dict[tuple[float, float], str] | None = None) -> str:
     out = []
     if window is not None:
         out.append(f"Transcript window: {window[0]:.0f}s to {window[1]:.0f}s (of {total_dur:.0f}s). "
                    "Only use most-replayed peaks that fall inside this window.")
     out.append(f"Return at most {max_clips} clip(s) from this transcript, best first.")
-    out += ["", "Transcript:", format_lines(lines)]
+    out += ["", "Transcript:", format_lines(lines, cues)]
     return "\n".join(out)
 
 
 def build_user_blocks(meta: VideoMeta, transcript: Transcript, *, max_clips: int,
                       lines: list[tuple[float, float, str]] | None = None,
-                      window: tuple[float, float] | None = None, cache: bool = False) -> list[dict]:
+                      window: tuple[float, float] | None = None, cache: bool = False,
+                      cues: dict[tuple[float, float], str] | None = None) -> list[dict]:
     """Message utilisateur en deux blocs : contexte de la vidéo (commun, éventuellement mis en cache)
     puis fenêtre de transcription (propre à chaque appel)."""
     ctx: dict = {"type": "text", "text": video_context(meta, transcript)}
@@ -319,7 +352,7 @@ def build_user_blocks(meta: VideoMeta, transcript: Transcript, *, max_clips: int
         ctx["cache_control"] = {"type": "ephemeral"}
     total_dur = meta.duration or transcript.duration
     win_lines = lines if lines is not None else sentence_lines(transcript)
-    return [ctx, {"type": "text", "text": window_prompt(win_lines, max_clips, total_dur, window)}]
+    return [ctx, {"type": "text", "text": window_prompt(win_lines, max_clips, total_dur, window, cues)}]
 
 
 def build_user_prompt(meta: VideoMeta, transcript: Transcript, *,
@@ -340,6 +373,8 @@ def build_system_prompt(cfg: HighlightsConfig, language: str, extra_instructions
         min_d=cfg.min_duration, max_d=cfg.max_duration, grid=SCORING_GRID.format(min_score=cfg.min_score),
         lang=cfg.language_hint or f"the video's language ({language})",
         extra=f"\nEditorial line of the account:\n{extra}" if extra else "",
+        signals=AUDIO_CUES_PROMPT if cfg.audio_cues else "",
+        segments=SEGMENTS_PROMPT if cfg.multi_segment else "",
     )
 
 
@@ -394,11 +429,34 @@ def snap_end(words: list[Word], t: float, window: float = 3.0, limit: float | No
     return max(words[j].end, tail)
 
 
+def refine_segments(segments: list[tuple[float, float]], words: list[Word],
+                    cfg: HighlightsConfig) -> list[tuple[float, float]]:
+    """Clip en 2 morceaux (mise en place + chute) : bornes recalées sur les phrases, chaque morceau ≥ 3 s,
+    au moins 1 s retirée entre les deux, durée gardée dans les limites. Sinon [] (clip d'un seul tenant)."""
+    if not cfg.multi_segment or len(segments) != 2:
+        return []
+    snapped = sorted((snap_start(words, a, window=2.0), snap_end(words, b, window=2.0)) for a, b in segments)
+    (a1, b1), (a2, b2) = snapped
+    kept = (b1 - a1) + (b2 - a2)
+    if (b1 - a1 < 3.0 or b2 - a2 < 3.0 or a2 - b1 < 1.0
+            or not cfg.min_duration * 0.75 <= kept <= cfg.max_duration * 1.15):
+        return []
+    return [(round(a1, 3), round(b1, 3)), (round(a2, 3), round(b2, 3))]
+
+
 def refine_clips(raw: list[Clip], transcript: Transcript, cfg: HighlightsConfig) -> list[Clip]:
     words = transcript.words
     refined: list[Clip] = []
     for c in sorted(raw, key=lambda c: c.score, reverse=True):
         if c.score < cfg.min_score or c.end <= c.start:
+            continue
+        segs = refine_segments(c.segments, words, cfg)
+        if segs:
+            if any(segs[0][0] < r.end and r.start < segs[1][1] for r in refined):
+                continue
+            refined.append(replace(c, start=segs[0][0], end=segs[1][1], segments=segs))
+            if len(refined) >= cfg.max_clips:
+                break
             continue
         start = snap_start(words, c.start)
         end = snap_end(words, c.end)
@@ -413,7 +471,7 @@ def refine_clips(raw: list[Clip], transcript: Transcript, cfg: HighlightsConfig)
             c, start=round(start, 3), end=round(end, 3), title=c.title.strip()[:100], hook=c.hook.strip(),
             description=c.description.strip(), hashtags=[h.lstrip("#").strip() for h in c.hashtags if h.strip()][:5],
             youtube_title=c.youtube_title.strip()[:100], tiktok_caption=c.tiktok_caption.strip(),
-            instagram_caption=c.instagram_caption.strip(),
+            instagram_caption=c.instagram_caption.strip(), segments=[],
             hook_variants=[h.strip() for h in c.hook_variants if h.strip()][:2]))
         if len(refined) >= cfg.max_clips:
             break
@@ -436,7 +494,9 @@ def parse_clips(payload: str) -> list[Clip]:
                               youtube_title=str(c.get("youtube_title") or ""),
                               tiktok_caption=str(c.get("tiktok_caption") or ""),
                               instagram_caption=str(c.get("instagram_caption") or ""),
-                              hook_variants=[str(h) for h in (c.get("hook_variants") or [])]))
+                              hook_variants=[str(h) for h in (c.get("hook_variants") or [])],
+                              segments=[(float(g["start"]), float(g["end"])) for g in (c.get("segments") or [])
+                                        if isinstance(g, dict) and "start" in g and "end" in g]))
         except (KeyError, TypeError, ValueError):
             continue
     return clips
@@ -626,7 +686,8 @@ def get_provider(name: str, client=None) -> HighlightProvider:
 def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsConfig, client=None,
                       *, max_clips: int | None = None, extra_instructions: str | None = None,
                       provider: HighlightProvider | None = None,
-                      usage_out: LLMUsage | None = None) -> list[Clip]:
+                      usage_out: LLMUsage | None = None,
+                      audio_cues: dict[tuple[float, float], str] | None = None) -> list[Clip]:
     if not transcript.segments:
         return []
 
@@ -653,8 +714,9 @@ def select_highlights(meta: VideoMeta, transcript: Transcript, cfg: HighlightsCo
     for i, (w_a, w_b, w_lines) in enumerate(windows, 1):
         n = window_budget(budget, w_b - w_a, total_dur, cfg.window_oversample) if multi else budget
         blocks = build_user_blocks(meta, transcript, max_clips=n, lines=w_lines,
-                                   window=(w_a, w_b) if multi else None, cache=cache)
-        resp = llm.complete(system=system, user=blocks, schema=CLIP_SCHEMA, cfg=cfg)
+                                   window=(w_a, w_b) if multi else None, cache=cache,
+                                   cues=audio_cues if cfg.audio_cues else None)
+        resp = llm.complete(system=system, user=blocks, schema=clip_schema(cfg), cfg=cfg)
         total_usage.add(resp.usage)
         _log_usage(meta.id, f"fenêtre {i}/{len(windows)}", resp.usage)
         if resp.stop_reason == "refusal":

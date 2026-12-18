@@ -34,6 +34,9 @@ transcribe:
   model: large-v3-turbo
   device: auto                    # cuda si GPU NVIDIA détecté
   batch_size: 16
+  hallucination_filter: false     # retire « Merci d'avoir regardé », « Sous-titres réalisés par... » et les boucles
+  min_word_probability: 0         # > 0 : retire les mots dont la confiance Whisper est plus basse (ex. 0.1)
+  forced_alignment: false         # réaligne les mots des passages retenus : pip install -e ".[align]" (voir doc)
 
 highlights:
   provider: anthropic             # anthropic | openai (OPENAI_API_KEY)
@@ -47,6 +50,8 @@ highlights:
   window_oversample: 1.5          # candidats demandés par fenêtre = 1,5 × sa part du budget
   rerank: true                    # re-classement final des candidats des fenêtres en un appel court
   rerank_effort: low
+  audio_cues: false               # indicateurs audio par ligne pour le LLM (volume, débit, rires/applaudissements)
+  multi_segment: false            # clips en 2 morceaux (mise en place + chute, digression retirée)
   max_clips: 8                    # plafond par vidéo
   minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
   min_score: 70                   # grille du prompt : 85+ exceptionnel, 70-84 publiable, 50-69 moyen
@@ -85,6 +90,8 @@ render:
   jump_min_keep_s: 0.3            # garde-fous : morceau gardé minimal, part coupée maximale, accroche protégée
   jump_max_cut_ratio: 0.35
   jump_protect_hook: true
+  cold_open: false                # 2 à 3 s de la chute jouées avant le début du clip
+  cold_open_s: 2.5
   # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres
   # watermark_opacity: 0.35
   # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix

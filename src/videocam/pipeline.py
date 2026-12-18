@@ -16,9 +16,12 @@ from pathlib import Path
 import httpx
 
 from . import ingest
+from .align import align_spans
+from .audiocues import audio_envelope, line_cues
 from .config import Channel, LocalSource, SourceOptions, WorkerConfig
 from .db import WorkerDB
-from .highlights import LLMUsage, select_highlights
+from .hallucinations import clean_transcript
+from .highlights import LLMUsage, select_highlights, sentence_lines
 from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
 from .render import render_clip, validate_output
@@ -99,10 +102,19 @@ class Pipeline:
             with timings.stage("transcribe"):
                 transcript = transcribe(audio, cfg.transcribe, language=lang,
                                         cache=self.root / "transcripts" / f"{meta.id}.json")
+            if cfg.transcribe.hallucination_filter or cfg.transcribe.min_word_probability > 0:
+                transcript, removed = clean_transcript(transcript, cfg.transcribe)
+                if removed:
+                    log.info("%s : %d hallucination(s) ou mot(s) peu sûr(s) retiré(s)", meta.id, removed)
+            cues = None
+            if cfg.highlights.audio_cues:
+                with timings.stage("audio_cues"):
+                    cues = line_cues(sentence_lines(transcript), audio_envelope(audio))
             usage = LLMUsage(model=cfg.highlights.model)
             with timings.stage("llm"):
                 clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
-                                          extra_instructions=opts.extra_instructions, usage_out=usage)
+                                          extra_instructions=opts.extra_instructions, usage_out=usage,
+                                          audio_cues=cues)
             if usage.calls > 0:
                 self.db.record_llm_usage(
                     meta.id, usage.model, calls=usage.calls,
@@ -113,6 +125,11 @@ class Pipeline:
             if not clips:
                 self.db.set_video(meta.id, meta.url, "skipped", error="aucun moment retenu")
                 return []
+            if cfg.transcribe.forced_alignment:
+                with timings.stage("align"):
+                    transcript, n_aligned = align_spans(audio, transcript, [(c.start, c.end) for c in clips],
+                                                        cfg.transcribe)
+                log.info("%s : %d mot(s) réaligné(s) sur les passages retenus", meta.id, n_aligned)
 
             with timings.stage("download_sections"):
                 parts = self._fetch_video(meta, clips)

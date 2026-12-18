@@ -234,7 +234,7 @@ def _print_timings(cfg) -> None:
 
 @app.command()
 def bench(config: Path = ConfigOpt,
-          case: list[str] | None = typer.Option(None, "--case", "-c", help="cas à lancer (répétable, défaut : tous)"),
+          case: list[str] | None = typer.Option(None, "--case", "-k", help="cas à lancer (répétable, défaut : tous)"),
           file: Path | None = typer.Option(None, help="ajoute un fichier réel au bench"),
           start: float = typer.Option(0.0, help="fichier réel : début du clip (s)"),
           end: float = typer.Option(30.0, help="fichier réel : fin du clip (s)"),

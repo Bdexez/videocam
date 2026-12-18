@@ -108,12 +108,32 @@ class IngestConfig(BaseModel):
     section_padding_s: float = Field(default=2.0, ge=0.0)
 
 
+# Phrases que Whisper invente sur les silences et la musique (comparées sans casse ni ponctuation)
+DEFAULT_HALLUCINATIONS: dict[str, list[str]] = {
+    "fr": ["merci d'avoir regardé", "merci de nous avoir regardés", "merci d'avoir regardé cette vidéo",
+           "sous-titres réalisés par", "sous-titrage", "sous-titres par",
+           "sous-titres réalisés par la communauté d'amara.org",
+           "abonnez-vous", "société radio-canada", "amara.org"],
+    "en": ["thanks for watching", "thank you for watching", "subtitles by", "subtitled by", "transcribed by",
+           "please subscribe", "like and subscribe", "amara.org"],
+}
+
+
 class TranscribeConfig(BaseModel):
     model: str = "large-v3-turbo"
     device: Literal["auto", "cuda", "cpu"] = "auto"
     compute_type: str = "auto"            # float16 sur GPU, int8 sur CPU
     batch_size: int = Field(default=16, ge=1)
     vad_filter: bool = True
+    # Hallucinations Whisper sur les silences (« Merci d'avoir regardé », « Sous-titres réalisés par... »,
+    # boucles de répétition) retirées après transcription, sans toucher au cache
+    hallucination_filter: bool = False
+    hallucination_phrases: dict[str, list[str]] = Field(default_factory=lambda: {
+        k: list(v) for k, v in DEFAULT_HALLUCINATIONS.items()})
+    min_word_probability: float = Field(default=0.0, ge=0.0, le=1.0)  # 0 = garder tous les mots
+    # Alignement forcé (extra `align` : ctc-forced-aligner) sur les seuls passages retenus
+    forced_alignment: bool = False
+    align_device: Literal["auto", "cuda", "cpu"] = "auto"
 
 
 class ModelPricing(BaseModel):
@@ -181,6 +201,8 @@ class HighlightsConfig(BaseModel):
     chunk_overlap_minutes: float = Field(default=3.0, ge=0.0)
     window_oversample: float = Field(default=1.5, ge=1.0)  # candidats demandés par fenêtre / part du budget
     rerank: bool = True                   # vidéos longues : re-classement final des candidats en un appel court
+    audio_cues: bool = False              # indicateurs audio par ligne (volume, débit, réaction) envoyés au LLM
+    multi_segment: bool = False           # clips en 2 morceaux (mise en place + chute, digression retirée)
     rerank_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
@@ -326,6 +348,8 @@ class RenderConfig(BaseModel):
     jump_min_keep_s: float = Field(default=0.3, ge=0.0)          # garde-fous des jump-cuts
     jump_max_cut_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
     jump_protect_hook: bool = True                               # aucune coupe pendant l'accroche
+    cold_open: bool = False                                      # 2 à 3 s de la chute jouées avant le début
+    cold_open_s: float = Field(default=2.5, ge=2.0, le=3.0)
     # Diarisation audio pour choisir l'intervenant actif (extra `diarize` : pyannote.audio, jeton Hugging Face)
     diarization: bool = False
     diarization_model: str = "pyannote/speaker-diarization-3.1"

@@ -11,7 +11,7 @@ par étape sur les 20 dernières vidéos et le détail de la dernière (sans VPS
 
 ```bash
 videocam bench                                  # tous les cas synthétiques
-videocam bench -c visage60 -c son_coupe         # quelques cas
+videocam bench -k visage60 -k son_coupe         # quelques cas (-c reste la config)
 videocam bench --file ~/Videos/podcast.mp4 --start 120 --end 150   # + un fichier réel
 videocam bench --encoder nvenc                  # forcer l'encodeur
 videocam bench --compare data/bench/avant.json --markdown          # tableau avant → après pour une PR

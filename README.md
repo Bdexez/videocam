@@ -58,6 +58,10 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
   frontière du mot (énergie RMS par 10 ms), jamais dans un mot ; un changement de plan à moins de 0,4 s du
   bord devient la coupe (ou la première image du bon plan est figée si un mot est à cheval) ; réaction
   (rires, applaudissements) gardée en option ; micro-fondus audio au bord et à chaque jump-cut ;
+- signaux en option pour la sélection : **filtre des hallucinations Whisper** (phrases fantômes sur les
+  silences, boucles, mots peu sûrs), **indicateurs audio par phrase** envoyés au LLM (pic de volume, débit,
+  rires ou applaudissements), **alignement forcé** des mots des seuls passages retenus (extra `align`),
+  **cold open** (la chute jouée avant le début) et **clips en 2 morceaux** (digression retirée) ;
 - **jump-cuts calculés sur les mots Whisper** (trous entre les mots, pas le niveau sonore) et suppression
   optionnelle des mots de remplissage (« euh », « um »...) par langue, sous-titres recalés ;
 - conversion **HDR → SDR** automatique, gestion des vidéos sans piste audio, presets de sous-titres
@@ -219,6 +223,9 @@ src/videocam/
   reframe.py       suivi de visage YuNet via ffmpeg, changements de plan, plan de recadrage, split 2 intervenants
   diarize.py       diarisation optionnelle (pyannote) : quel visage parle
   cutpoints.py     coupes précises : énergie RMS, point calme, plans, réaction, garde-fous des jump-cuts
+  hallucinations.py  filtre des hallucinations Whisper (phrases fantômes, boucles, mots peu sûrs)
+  audiocues.py     indicateurs audio par phrase pour le LLM (volume, débit, réaction)
+  align.py         alignement forcé optionnel des mots des passages retenus (ctc-forced-aligner)
   subtitles.py     sous-titres ASS « mot actif » + accroche
   render.py        rendu ffmpeg une passe, NVENC/x264
   pipeline.py      orchestration, rendu parallèle, contre-pression, boucle automatique
