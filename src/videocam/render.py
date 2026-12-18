@@ -353,9 +353,9 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         if b.notes:
             log.info("coupes de %s : %.2f→%.2f s, %.2f→%.2f s (%s)", out.name, local_start, b.start,
                      local_start + duration, b.end, ", ".join(b.notes))
-        local_start = b.start
-        duration = round(round((b.end - b.start) * cfg.fps) / cfg.fps, 4)  # durée = nombre entier d'images
-        clip = replace(clip, start=b.start + offset, end=b.start + duration + offset)
+        local_start = round(round(b.start * cfg.fps) / cfg.fps, 4)          # début et durée sur la grille des
+        duration = round(round((b.end - local_start) * cfg.fps) / cfg.fps, 4)  # images : pistes A/V alignées
+        clip = replace(clip, start=local_start + offset, end=local_start + duration + offset)
         head_hold, tail_hold = b.head_hold, b.tail_hold
 
     if cfg.layout == "blur":
@@ -492,8 +492,9 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
                 filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[araw]")
         else:
             filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[araw]")
-        # loudnorm rallonge un peu sa sortie : l'audio est borné à la durée exacte du clip
-        filters.append(f"[araw]{edge_fades(cfg.audio_fade_ms, out_duration)},atrim=end={out_duration:.3f}[a]")
+        # audio coupé à la durée exacte du clip (loudnorm peut rallonger sa sortie), horodatages remis à zéro
+        filters.append(f"[araw]asetpts=PTS-STARTPTS,{edge_fades(cfg.audio_fade_ms, out_duration)},"
+                       f"atrim=duration={out_duration:.3f}[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
     elif use_bgm:
