@@ -1,0 +1,32 @@
+# Jeu d'évaluation de la sélection IA : `videocam eval --dataset eval/dataset.yaml`
+# Guide : docs/EVALUATION.md. Chaque vidéo : `transcript` (JSON, chemin relatif à ce fichier) OU `url`
+# (YouTube ou fichier local, transcrit une fois puis mis en cache), et les moments attendus [début, fin] en s.
+#
+# Les deux transcriptions fournies sont fictives (podcasts inventés, mots horodatés) : elles servent à
+# vérifier le banc et à comparer modèles / efforts / versions du prompt sans télécharger de vidéo.
+
+videos:
+  - name: labo-sommeil-fr
+    transcript: transcripts/labo_sommeil_fr.json
+    title: "Le Labo du Quotidien — sommeil et énergie avec Camille"
+    channel: "Le Labo du Quotidien"
+    max_clips: 3                  # 4 min : sans ça, le budget (minutes_per_clip) limiterait à 2 clips
+    expected:
+      - [39.88, 81.15]            # la caféine à 16 h : encore une demi-dose au coucher
+      - [111.47, 148.88]          # dormir en cycles de 90 min plutôt que 8 h pile
+      - [173.76, 204.53]          # 10 min de lumière du jour le matin
+
+  - name: small-shop-en
+    transcript: transcripts/small_shop_en.json
+    title: "Small Shop, Big Story — the bakery that went viral"
+    channel: "Small Shop, Big Story"
+    expected:
+      - [45.69, 78.09]            # 200 croissants ratés offerts : file d'attente et 4 millions de vues
+      - [97.97, 126.23]           # +20 % de prix, -5 % de clients, +40 % de marge
+
+  # Tes vidéos :
+  # - name: mon-podcast-ep12
+  #   url: https://www.youtube.com/watch?v=XXXXXXXXXXX
+  #   lang: fr
+  #   expected:
+  #     - [754, 801]              # 12:34 → 13:21

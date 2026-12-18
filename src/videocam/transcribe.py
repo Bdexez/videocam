@@ -74,11 +74,14 @@ def transcribe(audio: Path, cfg: TranscribeConfig, language: str | None = None,
     segments: list[Segment] = []
     for s in segments_iter:
         words = [
-            Word(start=round(w.start, 3), end=round(w.end, 3), text=w.word.strip())
+            Word(start=round(w.start, 3), end=round(w.end, 3), text=w.word.strip(),
+                 probability=round(float(w.probability), 3) if getattr(w, "probability", None) is not None else None)
             for w in (s.words or [])
             if w.word.strip()
         ]
-        segments.append(Segment(start=round(s.start, 3), end=round(s.end, 3), text=s.text.strip(), words=words))
+        nsp = getattr(s, "no_speech_prob", None)
+        segments.append(Segment(start=round(s.start, 3), end=round(s.end, 3), text=s.text.strip(), words=words,
+                                no_speech_prob=round(float(nsp), 3) if nsp is not None else None))
 
     transcript = Transcript(language=info.language, duration=float(info.duration), segments=segments)
     log.info("transcription : %d segments, langue=%s", len(segments), info.language)

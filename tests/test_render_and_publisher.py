@@ -171,6 +171,8 @@ def test_render_jump_cuts_watermark_and_bg_music_ducking(tmp_path, monkeypatch):
         encoder="x264",
         subtitles=SubtitleStyle(preset="hormozi"),
         trim_silences=True,
+        jump_cut_source="silence",    # la piste test est un bip sans paroles : on teste ici silencedetect
+        jump_protect_hook=False,      # le silence (2-4 s) tombe pendant l'accroche, protégée par défaut
         min_silence_s=0.8,
         silence_keep_s=0.3,
         watermark_text="@videocam",
@@ -449,7 +451,7 @@ def test_analytics_sync_endpoints_and_dashboard(tmp_path, monkeypatch):
         j2 = server.publisher.store.add_job(c2, "yt-main")
         server.publisher.store.finish(j2, {"id": "yt_2", "url": "https://youtube.com/shorts/yt_2"}, 1)
 
-        monkeypatch.setattr(platforms, "fetch_metrics", lambda acc, rids, store: {
+        monkeypatch.setattr(platforms, "fetch_metrics", lambda acc, rids, store, **kw: {
             "yt_1": {"views": 15000, "likes": 1200, "comments": 85},
             "yt_2": {"views": 800, "likes": 40, "comments": 3},
         })
@@ -465,7 +467,7 @@ def test_analytics_sync_endpoints_and_dashboard(tmp_path, monkeypatch):
         assert body["top"][0]["title"] == "Top Viral" and body["top"][0]["views"] == 15000
         buckets = {b["bucket"]: b for b in body["summary"]["by_score"]}
         assert buckets["85+"]["avg_views"] == 15000.0
-        assert buckets["<75"]["avg_views"] == 800.0
+        assert buckets["70-84"]["avg_views"] == 800.0         # tranches de la grille de notation du prompt
 
         # Affichage dans le dashboard
         client.post("/login", data={"token": "secret", "next": "/dashboard"})

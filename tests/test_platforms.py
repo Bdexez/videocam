@@ -107,6 +107,7 @@ def test_setup_wizard_writes_configs(tmp_path):
         "sk-test",                                  # clé Anthropic
         "yt-id", "yt-secret", "", "",               # app YouTube, TikTok plus tard
         "https://www.youtube.com/@a, https://www.youtube.com/@b",
+        "clipping_program",                         # droits sur ces chaînes
         "fr", "", "humour",                         # langue, dossier local, ligne éditoriale
         "Europe/Paris",
         "2", "yt-fr", "3", "fr", "yt-en", "2", "en",  # deux comptes YouTube
@@ -119,6 +120,7 @@ def test_setup_wizard_writes_configs(tmp_path):
     assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
     w = load_worker_config(tmp_path / "config.yaml")
     assert [c.url for c in w.sources.channels] == ["https://www.youtube.com/@a", "https://www.youtube.com/@b"]
+    assert {c.rights for c in w.sources.channels} == {"clipping_program"}
     assert w.shipper.vps_url == "https://clips.test" and w.highlights.extra_instructions == "humour"
     p = load_publisher_config(tmp_path / "publisher.yaml")
     assert [(a.name, a.languages) for a in p.accounts] == [("yt-fr", ["fr"]), ("yt-en", ["en"]), ("tt-main", None)]
@@ -252,27 +254,3 @@ def test_cli_preview_renders_locally_without_shipping(tmp_path, monkeypatch):
     mp4s = list(out_dir.glob("*.mp4"))
     assert len(mp4s) == 1
     assert not (tmp_path / "data" / "state.db").exists()
-
-
-def test_fetch_metrics_tiktok_and_instagram(tmp_path, monkeypatch):
-    store = Store(tmp_path / "p.db")
-    tt = AccountConfig(name="tt", platform="tiktok")
-    store.save_token("tt", {"access_token": "tok", "refresh_token": "r", "expires_at": 4e9})
-    monkeypatch.setattr(platforms, "_tiktok_post", lambda c, p, d: {
-        "videos": [{"id": "v1", "view_count": 4200, "like_count": 310, "comment_count": 12}]
-    })
-    res_tt = platforms.fetch_metrics(tt, ["v1"], store)
-    assert res_tt == {"v1": {"views": 4200, "likes": 310, "comments": 12}}
-
-    ig = AccountConfig(name="ig", platform="instagram")
-    store.save_token("ig", {"access_token": "tok", "user_id": "99", "expires_at": 4e9})
-
-    def fake_client_get(self, url, **kw):
-        if url.endswith("/insights"):
-            return _resp(200, {"data": [{"values": [{"value": 9500}]}]})
-        return _resp(200, {"like_count": 640, "comments_count": 25})
-
-    monkeypatch.setattr(platforms.httpx.Client, "get", fake_client_get)
-    res_ig = platforms.fetch_metrics(ig, ["ig1"], store)
-    assert res_ig == {"ig1": {"views": 9500, "likes": 640, "comments": 25}}
-

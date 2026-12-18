@@ -1,4 +1,7 @@
 # /etc/systemd/system/videocam-publisher.service
+# Durcissement : le service ne peut écrire que dans publisher-data (données, médias, base SQLite).
+# Si tu changes data_dir dans publisher.yaml, change ReadWritePaths en conséquence.
+# Vérifier : systemd-analyze security videocam-publisher
 [Unit]
 Description=videocam publisher
 After=network-online.target
@@ -10,6 +13,30 @@ EnvironmentFile=/opt/videocam/.env
 ExecStart=/opt/videocam/.venv/bin/videocam publisher --config publisher.yaml --host 127.0.0.1 --port 8080
 Restart=always
 RestartSec=5
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/videocam/publisher-data
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target

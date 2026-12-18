@@ -86,9 +86,20 @@ def safe_margins(cfg: RenderConfig) -> tuple[int, int, int, int]:
     )
 
 
+PART_WORDS = {"fr": "Partie", "es": "Parte", "it": "Parte", "pt": "Parte", "de": "Teil", "nl": "Deel"}
+
+
+def series_label(part: int, parts: int, language: str | None) -> str | None:
+    """« Partie 1/2 » dans la langue du clip (« Part » pour les autres langues) ; None hors série."""
+    if parts < 2:
+        return None
+    return f"{PART_WORDS.get((language or '').split('-')[0].lower(), 'Part')} {part}/{parts}"
+
+
 def build_ass(words: list[Word], duration: float, cfg: RenderConfig, hook: str | None = None,
-              center: bool = False) -> str:
-    """`center` : sous-titres au milieu de l'écran (mise en page split, à la jonction des deux cadres)."""
+              center: bool = False, label: str | None = None) -> str:
+    """`center` : sous-titres au milieu de l'écran (mise en page split, à la jonction des deux cadres).
+    `label` : mention fixe en haut à gauche pendant tout le clip (« Partie 1/2 »)."""
     st: SubtitleStyle = cfg.subtitles
     bold = -1 if st.bold else 0
     ml, mr, mtop, mbot = safe_margins(cfg)
@@ -138,7 +149,8 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{st.font},{st.size},{ass_color(st.color)},{ass_color(st.highlight_color)},{ass_color(st.outline_color)},{back_color},{bold},0,0,0,100,100,0,0,{st.border_style},{st.outline},{shadow},{align},{sub_ml},{sub_mr},{sub_mv},1
 Style: Hook,{st.font},{int(st.size * 0.76)},{hook_primary},{hook_primary},{hook_bg},{hook_bg},{bold},0,0,0,100,100,0,0,3,20,0,8,{hook_ml},{hook_mr},{hook_mv},1
-{wm_styles}
+{wm_styles}Style: Label,{st.font},{max(28, int(round(cfg.width * 0.04)))},{ass_color("#FFFFFF")},{ass_color("#FFFFFF")},{ass_color("#000000")},{ass_color("#000000", 0x60)},-1,0,0,0,100,100,0,0,1,4,0,7,{ml},{mr},{mtop},1
+
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -148,6 +160,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 2,{ass_time(0)},{ass_time(duration)},Watermark,,0,0,0,,"
             f"{_clean(cfg.watermark_text, False)}"
         )
+    if label and duration > 0:
+        events.append(f"Dialogue: 2,{ass_time(0)},{ass_time(duration)},Label,,0,0,0,,{_clean(label, False)}")
     if hook and cfg.hook_overlay and cfg.hook_seconds > 0:
         # Animation subtile d'entrée (pop doux 92% -> 100% + fondu)
         hook_anim = r"{\fad(120,250)\fscx92\fscy92\t(0,180,\fscx100\fscy100)}"

@@ -31,13 +31,22 @@ publisher = [
   "python-multipart>=0.0.9",
   "google-api-python-client>=2.120",
   "google-auth>=2.28",
+  "cryptography>=42",   # chiffrement des jetons OAuth au repos (VIDEOCAM_TOKENS_KEY)
 ]
+# Optionnel (PC) : diarisation audio pour choisir l'intervenant actif (render.diarization)
+diarize = ["pyannote.audio>=3.1"]
+# Optionnel (PC) : alignement forcé des mots des passages retenus (transcribe.forced_alignment).
+# Télécharge un modèle MMS de l'ordre du Go au premier usage ; licence du modèle par défaut : CC-BY-NC 4.0.
+align = ["ctc-forced-aligner @ git+https://github.com/MahmoudAshraf97/ctc-forced-aligner.git"]
 # Uniquement pour obtenir le refresh token YouTube une fois, en local
 auth = ["google-auth-oauthlib>=1.2"]
 dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.10", "types-PyYAML>=6"]
 
 [project.scripts]
 videocam = "videocam.cli:app"
+
+[tool.hatch.metadata]
+allow-direct-references = true   # extra `align` (dépôt git)
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/videocam"]

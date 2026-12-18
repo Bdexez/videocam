@@ -1,0 +1,67 @@
+# Déploiement du publisher sur le VPS : uniquement à la main (onglet Actions > « Déploiement du VPS ») ou à
+# la publication d'une release. Rien ne part tout seul d'un push.
+# Secrets du dépôt (Settings > Secrets and variables > Actions), jamais dans le code :
+#   VPS_HOST         adresse du VPS (ex. clips.mondomaine.fr)
+#   VPS_USER         utilisateur SSH avec sudo (pas root)
+#   VPS_SSH_KEY      clé privée SSH dédiée au déploiement
+#   VPS_KNOWN_HOSTS  sortie de `ssh-keyscan clips.mondomaine.fr` (empreinte du serveur vérifiée)
+name: Déploiement du VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branche, tag ou commit à déployer"
+        required: true
+        default: main
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fontconfig
+      - run: pip install -e ".[worker,publisher,dev]"
+      - run: ruff check src tests && mypy src/videocam && pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+      - name: Clé SSH et empreinte du serveur
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Envoi du code
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: rsync -az --delete --exclude .git -e "ssh -i $HOME/.ssh/deploy" ./ "$VPS_USER@$VPS_HOST:videocam-deploy/"
+      - name: Mise à jour, redémarrage et vérification (retour arrière automatique)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: ssh -i "$HOME/.ssh/deploy" "$VPS_USER@$VPS_HOST" 'sudo bash ~/videocam-deploy/deploy/update-vps.sh'

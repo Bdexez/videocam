@@ -1,3 +1,5 @@
+import json
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -162,11 +164,12 @@ def test_select_highlights_with_fake_api():
     assert call["output_config"]["format"]["type"] == "json_schema"
     assert call["output_config"]["effort"] == "high"
     assert call["fallbacks"] == "default"
-    assert "Transcript:" in call["messages"][0]["content"]
-    # Prompt caching activé par défaut
-    assert isinstance(call["system"], list)
-    assert call["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert "humour" in call["system"][0]["text"]
+    content = call["messages"][0]["content"]
+    assert "Video title: Titre" in content[0]["text"] and "Transcript:" in content[1]["text"]
+    # Une seule fenêtre : rien à réutiliser, donc pas de point de cache en mode « auto »
+    assert "cache_control" not in content[0]
+    assert isinstance(call["system"], str) and "humour" in call["system"] and "Scoring grid" in call["system"]
+    assert call["output_config"]["format"]["schema"]["required"] == ["clips"]
     assert usage.calls == 1 and usage.input_tokens == 1000 and usage.cache_read_tokens == 500
     assert usage.estimated_cost_usd > 0
 
@@ -189,13 +192,22 @@ def test_select_highlights_chunks_long_video_with_overlap_and_custom_provider(tm
     # Vérifie que deux fenêtres consécutives se recouvrent bien
     assert windows[0][1] > windows[1][0]
 
+    from videocam.highlights import RERANK_SCHEMA, user_text
+
     class FakeProvider:
         def __init__(self):
             self.prompts: list[str] = []
+            self.reranks: list[str] = []
 
-        def complete(self, *, system: str, user: str, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
+        def complete(self, *, system, user, schema: dict, cfg: HighlightsConfig) -> LLMResponse:
+            if schema is RERANK_SCHEMA:   # re-classement final : on garde l'ordre des scores bruts
+                self.reranks.append(user_text(user))
+                ids = re.findall(r"\[(\d+)\] .*? window score (\d+)", user_text(user))
+                ranking = [{"id": int(i), "score": int(sc)} for i, sc in ids]
+                return LLMResponse(text=json.dumps({"ranking": ranking}), stop_reason="end_turn",
+                                   usage=LLMUsage(model=cfg.model, input_tokens=800, output_tokens=60, calls=1))
             idx = len(self.prompts)
-            self.prompts.append(user)
+            self.prompts.append(user_text(user))
             # Fenêtre 0 et Fenêtre 1 proposent un clip chevauchant dans la zone de recouvrement (~1700s)
             if idx == 0:
                 payload = '{"clips": [{"start": 100, "end": 130, "title": "Intro fort", "hook": "H1", "description": "d", "hashtags": ["a"], "score": 85, "reason": "r"}, {"start": 1680, "end": 1720, "title": "Overlap low", "hook": "H", "description": "d", "hashtags": [], "score": 75, "reason": "r"}]}'
@@ -217,7 +229,8 @@ def test_select_highlights_chunks_long_video_with_overlap_and_custom_provider(tm
     titles = [c.title for c in clips]
     assert "Overlap high" in titles and "Overlap low" not in titles
     assert "Intro fort" in titles and "Final fort" in titles
-    assert usage.calls == len(windows) and usage.input_tokens == 5000 * len(windows)
+    assert len(prov.reranks) == 1 and "Overlap low" not in prov.reranks[0]   # doublon retiré avant
+    assert usage.calls == len(windows) + 1 and usage.input_tokens == 5000 * len(windows) + 800
 
     # Enregistrement dans WorkerDB
     db = WorkerDB(tmp_path / "state.db")
@@ -226,7 +239,7 @@ def test_select_highlights_chunks_long_video_with_overlap_and_custom_provider(tm
                         output_tokens=usage.output_tokens, cache_read_tokens=usage.cache_read_tokens,
                         estimated_cost_usd=usage.estimated_cost_usd)
     summary = db.llm_usage_summary("longvid")
-    assert summary["calls"] == len(windows) and summary["estimated_cost_usd"] == pytest.approx(usage.estimated_cost_usd)
+    assert summary["calls"] == len(windows) + 1 and summary["estimated_cost_usd"] == pytest.approx(usage.estimated_cost_usd)
 
 
 def test_select_highlights_handles_refusal():

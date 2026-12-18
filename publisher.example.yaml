@@ -12,9 +12,23 @@ max_attempts: 5
 credit_source: true
 freshness_half_life_hours: 48     # un clip de 48 h compte moitié moins qu'un clip neuf de même score
 one_account_per_platform: true    # un clip ne part que sur un compte par plateforme (pas de doublons)
+dedupe_distance: 10               # refuse un clip trop proche d'un autre (empreinte perceptuelle, 0 = non)
+token_expiry_alert_days: 7        # alerte quand une connexion (TikTok, Instagram) expire bientôt
+youtube_quota:                    # quota de l'API YouTube, partagé par tous les comptes du projet Google
+  uploads_per_day: 100            # envois par jour (videos.insert a son propre plafond)
+  units_per_day: 10000            # autres appels (statistiques, profil)
+min_free_gb: 2                    # alerte disque du VPS
+backup:                           # sauvegarde quotidienne chiffrée de publisher.db (clé VIDEOCAM_BACKUP_KEY)
+  enabled: true
+  keep: 14
 require_approval: false           # true = file `pending_review` avant publication (utile pour audit TikTok)
 max_upload_mb: 512                # taille maximale acceptée sur POST /api/clips
 media_url_ttl_seconds: 3600       # expiration des URLs signées /media/<fichier>
+library:                          # bibliothèque de clips du VPS (redistribuée aux comptes ajoutés plus tard)
+  retention_days: 30              # un clip est gardé 30 jours sur le disque (sauf publication en attente)
+  max_gb: 10                      # au-delà, on supprime les plus anciens et les moins bien notés d'abord
+  redistribute: true              # propose les clips éligibles aux nouveaux comptes et aux files qui se vident
+  stock_days: 3                   # d'avance visée par compte, en jours de publication
 
 notifications:
   # discord_webhook_url: https://discord.com/api/webhooks/...
@@ -23,12 +37,20 @@ notifications:
   notify_on_pause: true
   notify_on_failure: true
   notify_on_empty_queue: true
+  notify_on_tiktok_draft: true    # mode inbox : brouillon prêt + légende à coller
   daily_summary_hour: null        # ex. 21 pour un résumé quotidien à 21h
+  telegram_approvals: true        # boutons « Publier » / « Refuser » sous chaque clip à valider
+  notify_on_worker_offline: true  # PC de rendu appairé sans signe de vie depuis worker_offline_minutes
+  worker_offline_minutes: 30
+  notify_on_low_stock: true       # un compte sera à sec dans moins de low_stock_days (prévision)
+  low_stock_days: 1
 
 analytics:
   enabled: false                  # true = collecte périodique vues/likes/commentaires
   interval_hours: 6
   lookback_days: 30
+  youtube_api_key_env: YOUTUBE_API_KEY   # YouTube : clé API (statistiques publiques) ; TikTok : droit video.list ;
+                                         # Instagram : instagram_business_manage_insights (reconnexion si absent)
 
 accounts:
   - name: yt-main
@@ -40,6 +62,7 @@ accounts:
 
   - name: tiktok-main
     platform: tiktok
+    tiktok_mode: direct           # direct | inbox (brouillon à finaliser dans l'appli, droit video.upload)
     privacy_level: SELF_ONLY      # seul niveau accepté tant que l'app n'a pas passé l'audit TikTok
     slots: ["08:00", "12:00", "17:00", "19:30", "22:00"]   # ou des créneaux explicites
     max_per_day: 5

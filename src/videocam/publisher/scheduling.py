@@ -82,6 +82,33 @@ def priority(score: float, age_hours: float, half_life_hours: float) -> float:
     return score * 0.5 ** (max(0.0, age_hours) / half_life_hours)
 
 
+def publications_per_day(account) -> int:
+    return min(account.max_per_day, len(account.slots)) if account.slots else account.max_per_day
+
+
+def stock_forecast(stock: int, per_day: int, inflow_per_day: float, now: float) -> dict:
+    """Prévision du stock d'un compte : jours couverts au rythme de publication, et date où la file sera
+    vide si les arrivées (clips reçus ou redistribués) ne suivent pas ce rythme (None = la file tient)."""
+    days_left = round(stock / per_day, 2) if per_day > 0 else None
+    net = per_day - inflow_per_day
+    dry_at = now + stock / net * 86400 if per_day > 0 and net > 0 else None
+    return {"stock": stock, "per_day": per_day, "inflow_per_day": round(inflow_per_day, 2),
+            "days_left": days_left, "dry_at": dry_at}
+
+
+def _niche_words(text: str | None) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return {w.strip() for w in plain.replace(";", ",").split(",") if w.strip()}
+
+
+def niche_matches(account_niche: str | None, clip_niche: str | None) -> bool:
+    """Un compte sans niche reçoit tout ; un compte avec niche ne reçoit que les clips d'une de ses niches
+    (liste séparée par des virgules, sans tenir compte des accents ni des majuscules)."""
+    wanted = _niche_words(account_niche)
+    return not wanted or bool(wanted & _niche_words(clip_niche))
+
+
 # --------------------------------------------------------------------------- légendes
 
 
@@ -90,23 +117,53 @@ def _hashtags(meta: dict, limit: int = 5) -> str:
 
 
 def _credit(meta: dict, enabled: bool) -> str:
-    if not enabled or not meta.get("source_url"):
+    """Crédit de la source. Toujours présent pour une vidéo Creative Commons : la licence CC BY l'exige."""
+    cc = meta.get("rights") == "creative_commons"
+    if not meta.get("source_url") or not (enabled or cc):
         return ""
-    return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}"
+    return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}" + (" (licence CC BY)" if cc else "")
+
+
+def _music_credit(meta: dict) -> str:
+    """Crédit de la musique de fond d'une variante (licence CC BY : obligatoire)."""
+    credit = ((meta.get("variant") or {}).get("music_credit") or "").strip()
+    return f"Musique : {credit}" if credit else ""
+
+
+def _series(meta: dict) -> str:
+    """« Partie 1/2 » pour un clip d'une série, dans la langue du clip."""
+    from ..subtitles import series_label
+
+    sr = meta.get("series") or {}
+    return series_label(int(sr.get("part") or 0), int(sr.get("parts") or 0), meta.get("language")) or ""
+
+
+def _platform_text(meta: dict, key: str) -> str:
+    """Texte généré pour une plateforme (clips récents), vide pour les clips reçus avant cette option."""
+    return str((meta.get("texts") or {}).get(key) or "").strip()
 
 
 def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = "") -> tuple[str, str, list[str]]:
-    title = meta["title"].replace("<", "").replace(">", "").strip()
+    title = (_platform_text(meta, "youtube_title") or meta["title"]).replace("<", "").replace(">", "").strip()
+    label = _series(meta)
+    if label:
+        title = f"{title[:100 - len(label) - 12]} ({label})"
     if add_shorts_tag and len(title) <= 91:
         title += " #Shorts"
-    parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
+    parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
     description = "\n\n".join(p for p in parts if p).replace("<", "").replace(">", "")[:4900]
     tags = [h for h in meta.get("hashtags", [])][:10]
     return title[:100], description, tags
 
 
-def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = "") -> str:
-    parts = [meta["title"], meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
+def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = "", platform: str = "") -> str:
+    """Légende TikTok / Instagram : texte généré pour la plateforme s'il existe, sinon titre + description."""
+    generated = _platform_text(meta, f"{platform}_caption") if platform else ""
+    head = [generated] if generated else [meta["title"], meta.get("description", "")]
+    label = _series(meta)
+    if label:
+        head[0] = f"{label} — {head[0]}"
+    parts = [*head, _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
     return "\n\n".join(p for p in parts if p)[:max_len]
 
 
@@ -115,4 +172,4 @@ def account_texts(account: AccountConfig, meta: dict, default_credit: bool) -> d
     if account.platform == "youtube":
         title, description, tags = youtube_texts(meta, account.add_shorts_tag, credit, account.caption_suffix)
         return {"title": title, "description": description, "tags": tags}
-    return {"caption": social_caption(meta, credit, suffix=account.caption_suffix)}
+    return {"caption": social_caption(meta, credit, suffix=account.caption_suffix, platform=account.platform)}

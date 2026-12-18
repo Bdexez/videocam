@@ -6,14 +6,26 @@ workdir: ./data
 sources:
   channels:
     - url: https://www.youtube.com/@NomDeLaChaine
+      rights: whitelist           # OBLIGATOIRE : own | whitelist | creative_commons (sinon source refusée)
       lang: fr                    # optionnel : évite la détection de langue
       # max_clips: 6              # surcharge highlights.max_clips pour cette chaîne
       # extra_instructions: "privilégie les punchlines"
       # accounts: [yt-main, tiktok-fr]   # comptes cibles sur le VPS (défaut : shipper.accounts)
+      # niche: science                 # thème des clips : un compte avec niche ne reçoit que la sienne
+      # backfill: true                 # rien de neuf ? remonte dans les anciennes vidéos (backfill_depth: 200)
     # - url: https://www.youtube.com/playlist?list=...   # une playlist marche aussi
   local_dirs: []                  # dossiers surveillés (tes propres vidéos), ex. :
   #  - path: /home/moi/Videos/a-decouper
+  #    rights: own                 # obligatoire aussi pour un dossier
   #    lang: fr
+  searches: []                    # recherches YouTube Creative Commons (API officielle, YOUTUBE_API_KEY), ex. :
+  #  - query: vulgarisation astronomie
+  #    rights: creative_commons    # seule valeur acceptée : licence revérifiée sur chaque vidéo
+  #    niche: science              # obligatoire : contrôle de niche par un modèle léger avant téléchargement
+  #    lang: fr
+  #    every_hours: 24
+  max_searches_per_day: 20        # l'API limite search.list à 100 appels par jour
+  need_driven: true               # ne traite que les sources qui alimentent un compte en manque de clips
   poll_minutes: 30
   max_videos_per_poll: 3
   min_duration_s: 300
@@ -23,6 +35,11 @@ sources:
 ingest:
   max_height: 1080
   prefer_avc: true
+  reframe_max_height: 1080        # 2160 : passages en 4K (VP9/AV1) quand on recadre, repli auto en 1080p
+  sponsorblock: true              # retire les passages sponsorisés signalés par SponsorBlock
+  ytdlp_auto_update: true         # mise à jour quotidienne de yt-dlp, validée sur une vidéo connue, sinon retour arrière
+  workdir_max_gb: 50              # ménage du dossier de travail au-delà
+  min_free_gb: 5                  # production en pause sous ce seuil d'espace libre
   cookies_file: null              # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
   keep_media: false
   download_mode: auto             # auto | sections (seuls les passages retenus) | full
@@ -32,19 +49,37 @@ transcribe:
   model: large-v3-turbo
   device: auto                    # cuda si GPU NVIDIA détecté
   batch_size: 16
+  hallucination_filter: false     # retire « Merci d'avoir regardé », « Sous-titres réalisés par... » et les boucles
+  min_word_probability: 0         # > 0 : retire les mots dont la confiance Whisper est plus basse (ex. 0.1)
+  forced_alignment: false         # réaligne les mots des passages retenus : pip install -e ".[align]" (voir doc)
 
 highlights:
-  provider: anthropic             # provider LLM (interface extensible)
+  provider: anthropic             # anthropic | openai (OPENAI_API_KEY)
   model: claude-sonnet-5-5
   effort: high                    # low | medium | high | xhigh | max
   fallbacks: true                 # repli côté serveur sur un autre modèle si la requête est refusée
-  prompt_caching: true            # Prompt Caching Anthropic (réduit le coût sur vidéos longues)
+  prompt_caching: auto            # auto (vidéos longues : préfixe commun mis en cache) | true | false
   chunk_threshold_minutes: 45     # au-delà, découpage par fenêtres glissantes avec recouvrement
   chunk_window_minutes: 30
   chunk_overlap_minutes: 3
+  window_oversample: 1.5          # candidats demandés par fenêtre = 1,5 × sa part du budget
+  rerank: true                    # re-classement final des candidats des fenêtres en un appel court
+  rerank_effort: low
+  audio_cues: false               # indicateurs audio par ligne pour le LLM (volume, débit, rires/applaudissements)
+  multi_segment: false            # clips en 2 morceaux (mise en place + chute, digression retirée)
+  series: false                   # moment trop long : découpé en « Partie 1/2 » publiées dans l'ordre
+  series_max_parts: 2
+  translation_model: null         # sous-titres traduits (comptes avec subtitles_lang) ; null = model
+  moderation: true                # relecture par un modèle léger : bloque ou met en validation
+  moderation_model: claude-haiku-5-5
+  budget_daily_usd: null          # budget LLM estimé ; atteint = production en pause jusqu'au lendemain
+  budget_monthly_usd: null
   max_clips: 8                    # plafond par vidéo
   minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
-  min_score: 70
+  min_score: 70                   # grille du prompt : 85+ exceptionnel, 70-84 publiable, 50-69 moyen
+  # pricing:                      # tarifs USD / million de tokens (défauts : grille Anthropic de déc. 2026)
+  #   claude-sonnet-5-5: {input: 2, output: 10, cache_write: 2.5, cache_read: 0.1, min_cache_tokens: 512}
+  #   gpt-5.1: {input: 1.25, output: 10, cache_read: 0.125}   # exemple : modèle hors grille par défaut
   min_duration: 20
   max_duration: 60
   extra_instructions: ""          # ta ligne éditoriale, ex. « privilégie l'humour et les punchlines »
@@ -56,12 +91,38 @@ render:
   quality: 20
   workers: 2                      # clips rendus en parallèle
   hook_overlay: true
+  scene_detection: true           # changement de plan : recadrage immédiat, suivi du visage réinitialisé
+  scene_threshold: 0.3            # sensibilité (score de scène ffmpeg, 0-1 ; plus bas = plus de coupes)
   trim_silences: false            # suppression douce des longs silences internes (jump-cuts courts)
+  jump_cut_source: words          # words (trous entre les mots Whisper) | silence (niveau sonore)
+  min_silence_s: 0.8              # trou minimal raccourci...
+  silence_keep_s: 0.25            # ...à cette durée
+  remove_fillers: false           # coupe « euh », « um »... (listes par langue dans filler_words)
+  # filler_words:
+  #   fr: [euh, heu, hum, bah]
+  #   en: [um, uh, erm]
+  diarization: false              # qui parle (pyannote.audio) pour cadrer le bon visage : pip install -e ".[diarize]"
+  cut_refine: true                # coupes précises : pré/post-roll, point calme ±150 ms, plans, jamais dans un mot
+  pre_roll_s: 0.08
+  post_roll_s: 0.25
+  scene_snap_s: 0.4               # plan à moins de 0,4 s du bord : la coupe tombe dessus (ou image figée)
+  reaction_max_s: 0               # rires / applaudissements gardés après la chute (s, 0 = non)
+  audio_fade_ms: 20               # micro-fondus début/fin (pas de clic)
+  jump_cut_fade_ms: 15            # fondu à chaque jump-cut
+  jump_min_keep_s: 0.3            # garde-fous : morceau gardé minimal, part coupée maximale, accroche protégée
+  jump_max_cut_ratio: 0.35
+  jump_protect_hook: true
+  motion: cut                     # cut (saut) | ease (glissement de ease_s dans un plan ; saut sur les coupes)
+  ease_s: 0.25
+  cold_open: false                # 2 à 3 s de la chute jouées avant le début du clip
+  cold_open_s: 2.5
   # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres
   # watermark_opacity: 0.35
   # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix
   # bg_music_volume: 0.12
   # bg_music_ducking: true
+  # music_bank: ./assets/musique  # banque libre de droits (bank.yaml : file, moods, license obligatoire) pour
+  #                                # les comptes qui demandent une musique (réglage « Musique de fond » du compte)
   subtitles:
     preset: default               # default | hormozi | clean | box | neon
     font: Montserrat
@@ -75,3 +136,8 @@ shipper:
   vps_url: https://clips.mondomaine.fr
   accounts: []                    # vide = tous les comptes actifs du VPS ; sinon noms ou plateformes
   max_backlog_days: 4             # pause de la production quand tous les comptes ont 4 jours de stock
+  heartbeat_minutes: 5            # état du PC sur le tableau de bord du VPS (0 = désactivé)
+  remote_config: true             # applique la config centrale éditée sur le tableau de bord
+  validate_output: true           # vérifie chaque MP4 (1080x1920, H.264 + AAC, durée/taille par plateforme)
+  # platform_limits:              # défauts : youtube ≤ 180 s ; tiktok 3-600 s, ≤ 4096 Mo ; instagram 3-900 s, ≤ 300 Mo
+  #   tiktok: {min_duration_s: 3, max_duration_s: 180, max_size_mb: 4096}

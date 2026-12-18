@@ -16,6 +16,7 @@ APP_KEYS = {
     "tiktok": ("TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"),
     "instagram": ("INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"),
 }
+RIGHTS = ("own", "whitelist", "creative_commons", "clipping_program", "permission")
 DEFAULT_PER_DAY = {"youtube": 4, "tiktok": 5, "instagram": 4}
 APP_CONSOLES = {
     "youtube": "https://console.cloud.google.com/apis/credentials (client OAuth « Application Web », API YouTube Data v3 activée)",
@@ -74,11 +75,17 @@ def setup_worker(root: Path, vps_url: str) -> None:
     cfg = yaml.safe_load((root / "config.example.yaml").read_text(encoding="utf-8"))
     channels = typer.prompt("Chaînes ou playlists YouTube à surveiller (URL séparées par des virgules, vide = aucune)",
                             default="", show_default=False)
+    rights = None
+    while channels.strip() and rights not in RIGHTS:
+        rights = typer.prompt("Droits de publication sur ces chaînes : own (tes vidéos), whitelist (la chaîne "
+                              "t'a autorisé : programme de clipping, accord écrit) ou creative_commons (licence "
+                              "CC BY vérifiée à chaque vidéo)").strip()
     lang = typer.prompt("Langue des vidéos (fr, en... vide = détection auto)", default="fr")
-    cfg["sources"]["channels"] = [{"url": u.strip(), **({"lang": lang} if lang else {})}
+    cfg["sources"]["channels"] = [{"url": u.strip(), "rights": rights, **({"lang": lang} if lang else {})}
                                   for u in channels.split(",") if u.strip()]
     local = typer.prompt("Dossier de tes propres vidéos à surveiller (vide = aucun)", default="", show_default=False)
-    cfg["sources"]["local_dirs"] = [{"path": local.strip(), **({"lang": lang} if lang else {})}] if local.strip() else []
+    cfg["sources"]["local_dirs"] = ([{"path": local.strip(), "rights": "own", **({"lang": lang} if lang else {})}]
+                                    if local.strip() else [])
     line = typer.prompt("Ligne éditoriale (vide = aucune)", default="", show_default=False)
     cfg["highlights"]["extra_instructions"] = line
     cfg["shipper"]["vps_url"] = vps_url or None

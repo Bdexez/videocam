@@ -1,0 +1,22 @@
+# Worker en conteneur : `docker compose -f deploy/docker-compose.worker.yml up -d` (GPU)
+# ou `docker compose -f deploy/docker-compose.worker.yml --profile cpu up -d worker-cpu` (sans GPU).
+services:
+  worker:
+    build: {context: .., dockerfile: deploy/Dockerfile.worker}
+    image: videocam-worker
+    restart: unless-stopped
+    env_file: ../.env
+    volumes: [videocam-data:/data]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu, video, compute, utility]}]
+  worker-cpu:
+    profiles: [cpu]
+    build: {context: .., dockerfile: deploy/Dockerfile.worker, args: {BASE: "ubuntu:24.04"}}
+    image: videocam-worker:cpu
+    restart: unless-stopped
+    env_file: ../.env
+    volumes: [videocam-data:/data]
+volumes:
+  videocam-data: {}

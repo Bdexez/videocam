@@ -1,0 +1,2967 @@
+{
+ "language": "fr",
+ "duration": 237.17,
+ "segments": [
+  {
+   "start": 0.6,
+   "end": 4.432,
+   "text": "Bonjour à tous et bienvenue dans Le Labo du Quotidien.",
+   "words": [
+    {
+     "start": 0.6,
+     "end": 1.041,
+     "text": "Bonjour"
+    },
+    {
+     "start": 1.101,
+     "end": 1.284,
+     "text": "à"
+    },
+    {
+     "start": 1.344,
+     "end": 1.656,
+     "text": "tous"
+    },
+    {
+     "start": 1.716,
+     "end": 1.942,
+     "text": "et"
+    },
+    {
+     "start": 2.002,
+     "end": 2.529,
+     "text": "bienvenue"
+    },
+    {
+     "start": 2.589,
+     "end": 2.901,
+     "text": "dans"
+    },
+    {
+     "start": 2.961,
+     "end": 3.187,
+     "text": "Le"
+    },
+    {
+     "start": 3.247,
+     "end": 3.559,
+     "text": "Labo"
+    },
+    {
+     "start": 3.619,
+     "end": 3.845,
+     "text": "du"
+    },
+    {
+     "start": 3.905,
+     "end": 4.432,
+     "text": "Quotidien."
+    }
+   ]
+  },
+  {
+   "start": 4.812,
+   "end": 11.178,
+   "text": "Aujourd'hui je reçois Camille, chercheuse en chronobiologie, pour parler de sommeil et d'énergie.",
+   "words": [
+    {
+     "start": 4.812,
+     "end": 5.425,
+     "text": "Aujourd'hui"
+    },
+    {
+     "start": 5.485,
+     "end": 5.711,
+     "text": "je"
+    },
+    {
+     "start": 5.771,
+     "end": 6.169,
+     "text": "reçois"
+    },
+    {
+     "start": 6.229,
+     "end": 6.67,
+     "text": "Camille,"
+    },
+    {
+     "start": 6.88,
+     "end": 7.45,
+     "text": "chercheuse"
+    },
+    {
+     "start": 7.51,
+     "end": 7.736,
+     "text": "en"
+    },
+    {
+     "start": 7.796,
+     "end": 8.538,
+     "text": "chronobiologie,"
+    },
+    {
+     "start": 8.748,
+     "end": 9.06,
+     "text": "pour"
+    },
+    {
+     "start": 9.12,
+     "end": 9.518,
+     "text": "parler"
+    },
+    {
+     "start": 9.578,
+     "end": 9.804,
+     "text": "de"
+    },
+    {
+     "start": 9.864,
+     "end": 10.305,
+     "text": "sommeil"
+    },
+    {
+     "start": 10.365,
+     "end": 10.591,
+     "text": "et"
+    },
+    {
+     "start": 10.651,
+     "end": 11.178,
+     "text": "d'énergie."
+    }
+   ]
+  },
+  {
+   "start": 11.558,
+   "end": 13.308,
+   "text": "Camille, merci d'être là.",
+   "words": [
+    {
+     "start": 11.558,
+     "end": 11.999,
+     "text": "Camille,"
+    },
+    {
+     "start": 12.209,
+     "end": 12.564,
+     "text": "merci"
+    },
+    {
+     "start": 12.624,
+     "end": 13.022,
+     "text": "d'être"
+    },
+    {
+     "start": 13.082,
+     "end": 13.308,
+     "text": "là."
+    }
+   ]
+  },
+  {
+   "start": 14.388,
+   "end": 16.667,
+   "text": "Merci à toi, ravie d'être ici.",
+   "words": [
+    {
+     "start": 14.388,
+     "end": 14.743,
+     "text": "Merci"
+    },
+    {
+     "start": 14.803,
+     "end": 14.986,
+     "text": "à"
+    },
+    {
+     "start": 15.046,
+     "end": 15.315,
+     "text": "toi,"
+    },
+    {
+     "start": 15.525,
+     "end": 15.88,
+     "text": "ravie"
+    },
+    {
+     "start": 15.94,
+     "end": 16.338,
+     "text": "d'être"
+    },
+    {
+     "start": 16.398,
+     "end": 16.667,
+     "text": "ici."
+    }
+   ]
+  },
+  {
+   "start": 17.047,
+   "end": 24.091,
+   "text": "On en parle peu, mais la plupart des gens se battent contre leur propre horloge toute la journée.",
+   "words": [
+    {
+     "start": 17.047,
+     "end": 17.273,
+     "text": "On"
+    },
+    {
+     "start": 17.333,
+     "end": 17.559,
+     "text": "en"
+    },
+    {
+     "start": 17.619,
+     "end": 17.974,
+     "text": "parle"
+    },
+    {
+     "start": 18.034,
+     "end": 18.303,
+     "text": "peu,"
+    },
+    {
+     "start": 18.513,
+     "end": 18.825,
+     "text": "mais"
+    },
+    {
+     "start": 18.885,
+     "end": 19.111,
+     "text": "la"
+    },
+    {
+     "start": 19.171,
+     "end": 19.612,
+     "text": "plupart"
+    },
+    {
+     "start": 19.672,
+     "end": 19.941,
+     "text": "des"
+    },
+    {
+     "start": 20.001,
+     "end": 20.313,
+     "text": "gens"
+    },
+    {
+     "start": 20.373,
+     "end": 20.599,
+     "text": "se"
+    },
+    {
+     "start": 20.659,
+     "end": 21.1,
+     "text": "battent"
+    },
+    {
+     "start": 21.16,
+     "end": 21.558,
+     "text": "contre"
+    },
+    {
+     "start": 21.618,
+     "end": 21.93,
+     "text": "leur"
+    },
+    {
+     "start": 21.99,
+     "end": 22.388,
+     "text": "propre"
+    },
+    {
+     "start": 22.448,
+     "end": 22.889,
+     "text": "horloge"
+    },
+    {
+     "start": 22.949,
+     "end": 23.304,
+     "text": "toute"
+    },
+    {
+     "start": 23.364,
+     "end": 23.59,
+     "text": "la"
+    },
+    {
+     "start": 23.65,
+     "end": 24.091,
+     "text": "journée."
+    }
+   ]
+  },
+  {
+   "start": 25.171,
+   "end": 32.473,
+   "text": "Avant de commencer, petit rappel : cet épisode est soutenu par nos auditeurs sur la plateforme de dons.",
+   "words": [
+    {
+     "start": 25.171,
+     "end": 25.526,
+     "text": "Avant"
+    },
+    {
+     "start": 25.586,
+     "end": 25.812,
+     "text": "de"
+    },
+    {
+     "start": 25.872,
+     "end": 26.399,
+     "text": "commencer,"
+    },
+    {
+     "start": 26.609,
+     "end": 26.964,
+     "text": "petit"
+    },
+    {
+     "start": 27.024,
+     "end": 27.422,
+     "text": "rappel"
+    },
+    {
+     "start": 27.482,
+     "end": 27.665,
+     "text": ":"
+    },
+    {
+     "start": 27.725,
+     "end": 27.994,
+     "text": "cet"
+    },
+    {
+     "start": 28.054,
+     "end": 28.495,
+     "text": "épisode"
+    },
+    {
+     "start": 28.555,
+     "end": 28.824,
+     "text": "est"
+    },
+    {
+     "start": 28.884,
+     "end": 29.325,
+     "text": "soutenu"
+    },
+    {
+     "start": 29.385,
+     "end": 29.654,
+     "text": "par"
+    },
+    {
+     "start": 29.714,
+     "end": 29.983,
+     "text": "nos"
+    },
+    {
+     "start": 30.043,
+     "end": 30.57,
+     "text": "auditeurs"
+    },
+    {
+     "start": 30.63,
+     "end": 30.899,
+     "text": "sur"
+    },
+    {
+     "start": 30.959,
+     "end": 31.185,
+     "text": "la"
+    },
+    {
+     "start": 31.245,
+     "end": 31.815,
+     "text": "plateforme"
+    },
+    {
+     "start": 31.875,
+     "end": 32.101,
+     "text": "de"
+    },
+    {
+     "start": 32.161,
+     "end": 32.473,
+     "text": "dons."
+    }
+   ]
+  },
+  {
+   "start": 32.853,
+   "end": 38.802,
+   "text": "Merci à eux, et si tu veux soutenir l'émission, le lien est dans la description.",
+   "words": [
+    {
+     "start": 32.853,
+     "end": 33.208,
+     "text": "Merci"
+    },
+    {
+     "start": 33.268,
+     "end": 33.451,
+     "text": "à"
+    },
+    {
+     "start": 33.511,
+     "end": 33.78,
+     "text": "eux,"
+    },
+    {
+     "start": 33.99,
+     "end": 34.216,
+     "text": "et"
+    },
+    {
+     "start": 34.276,
+     "end": 34.502,
+     "text": "si"
+    },
+    {
+     "start": 34.562,
+     "end": 34.788,
+     "text": "tu"
+    },
+    {
+     "start": 34.848,
+     "end": 35.16,
+     "text": "veux"
+    },
+    {
+     "start": 35.22,
+     "end": 35.704,
+     "text": "soutenir"
+    },
+    {
+     "start": 35.764,
+     "end": 36.334,
+     "text": "l'émission,"
+    },
+    {
+     "start": 36.544,
+     "end": 36.77,
+     "text": "le"
+    },
+    {
+     "start": 36.83,
+     "end": 37.142,
+     "text": "lien"
+    },
+    {
+     "start": 37.202,
+     "end": 37.471,
+     "text": "est"
+    },
+    {
+     "start": 37.531,
+     "end": 37.843,
+     "text": "dans"
+    },
+    {
+     "start": 37.903,
+     "end": 38.129,
+     "text": "la"
+    },
+    {
+     "start": 38.189,
+     "end": 38.802,
+     "text": "description."
+    }
+   ]
+  },
+  {
+   "start": 39.882,
+   "end": 47.276,
+   "text": "Alors première question, celle que tout le monde se pose : le café après le déjeuner, c'est grave ?",
+   "words": [
+    {
+     "start": 39.882,
+     "end": 40.237,
+     "text": "Alors"
+    },
+    {
+     "start": 40.297,
+     "end": 40.781,
+     "text": "première"
+    },
+    {
+     "start": 40.841,
+     "end": 41.325,
+     "text": "question,"
+    },
+    {
+     "start": 41.535,
+     "end": 41.89,
+     "text": "celle"
+    },
+    {
+     "start": 41.95,
+     "end": 42.219,
+     "text": "que"
+    },
+    {
+     "start": 42.279,
+     "end": 42.591,
+     "text": "tout"
+    },
+    {
+     "start": 42.651,
+     "end": 42.877,
+     "text": "le"
+    },
+    {
+     "start": 42.937,
+     "end": 43.292,
+     "text": "monde"
+    },
+    {
+     "start": 43.352,
+     "end": 43.578,
+     "text": "se"
+    },
+    {
+     "start": 43.638,
+     "end": 43.95,
+     "text": "pose"
+    },
+    {
+     "start": 44.01,
+     "end": 44.193,
+     "text": ":"
+    },
+    {
+     "start": 44.253,
+     "end": 44.479,
+     "text": "le"
+    },
+    {
+     "start": 44.539,
+     "end": 44.851,
+     "text": "café"
+    },
+    {
+     "start": 44.911,
+     "end": 45.266,
+     "text": "après"
+    },
+    {
+     "start": 45.326,
+     "end": 45.552,
+     "text": "le"
+    },
+    {
+     "start": 45.612,
+     "end": 46.096,
+     "text": "déjeuner,"
+    },
+    {
+     "start": 46.306,
+     "end": 46.661,
+     "text": "c'est"
+    },
+    {
+     "start": 46.721,
+     "end": 47.076,
+     "text": "grave"
+    },
+    {
+     "start": 47.136,
+     "end": 47.276,
+     "text": "?"
+    }
+   ]
+  },
+  {
+   "start": 47.656,
+   "end": 51.731,
+   "text": "Je vais te donner un chiffre qui surprend tout le monde.",
+   "words": [
+    {
+     "start": 47.656,
+     "end": 47.882,
+     "text": "Je"
+    },
+    {
+     "start": 47.942,
+     "end": 48.254,
+     "text": "vais"
+    },
+    {
+     "start": 48.314,
+     "end": 48.54,
+     "text": "te"
+    },
+    {
+     "start": 48.6,
+     "end": 48.998,
+     "text": "donner"
+    },
+    {
+     "start": 49.058,
+     "end": 49.284,
+     "text": "un"
+    },
+    {
+     "start": 49.344,
+     "end": 49.785,
+     "text": "chiffre"
+    },
+    {
+     "start": 49.845,
+     "end": 50.114,
+     "text": "qui"
+    },
+    {
+     "start": 50.174,
+     "end": 50.658,
+     "text": "surprend"
+    },
+    {
+     "start": 50.718,
+     "end": 51.03,
+     "text": "tout"
+    },
+    {
+     "start": 51.09,
+     "end": 51.316,
+     "text": "le"
+    },
+    {
+     "start": 51.376,
+     "end": 51.731,
+     "text": "monde."
+    }
+   ]
+  },
+  {
+   "start": 52.111,
+   "end": 55.943,
+   "text": "La caféine a une demi-vie d'environ cinq à six heures.",
+   "words": [
+    {
+     "start": 52.111,
+     "end": 52.337,
+     "text": "La"
+    },
+    {
+     "start": 52.397,
+     "end": 52.838,
+     "text": "caféine"
+    },
+    {
+     "start": 52.898,
+     "end": 53.081,
+     "text": "a"
+    },
+    {
+     "start": 53.141,
+     "end": 53.41,
+     "text": "une"
+    },
+    {
+     "start": 53.47,
+     "end": 53.954,
+     "text": "demi-vie"
+    },
+    {
+     "start": 54.014,
+     "end": 54.541,
+     "text": "d'environ"
+    },
+    {
+     "start": 54.601,
+     "end": 54.913,
+     "text": "cinq"
+    },
+    {
+     "start": 54.973,
+     "end": 55.156,
+     "text": "à"
+    },
+    {
+     "start": 55.216,
+     "end": 55.485,
+     "text": "six"
+    },
+    {
+     "start": 55.545,
+     "end": 55.943,
+     "text": "heures."
+    }
+   ]
+  },
+  {
+   "start": 56.323,
+   "end": 64.769,
+   "text": "Ça veut dire qu'un expresso bu à seize heures, c'est encore la moitié de la dose dans ton sang à vingt-deux heures.",
+   "words": [
+    {
+     "start": 56.323,
+     "end": 56.549,
+     "text": "Ça"
+    },
+    {
+     "start": 56.609,
+     "end": 56.921,
+     "text": "veut"
+    },
+    {
+     "start": 56.981,
+     "end": 57.293,
+     "text": "dire"
+    },
+    {
+     "start": 57.353,
+     "end": 57.708,
+     "text": "qu'un"
+    },
+    {
+     "start": 57.768,
+     "end": 58.252,
+     "text": "expresso"
+    },
+    {
+     "start": 58.312,
+     "end": 58.538,
+     "text": "bu"
+    },
+    {
+     "start": 58.598,
+     "end": 58.781,
+     "text": "à"
+    },
+    {
+     "start": 58.841,
+     "end": 59.196,
+     "text": "seize"
+    },
+    {
+     "start": 59.256,
+     "end": 59.654,
+     "text": "heures,"
+    },
+    {
+     "start": 59.864,
+     "end": 60.219,
+     "text": "c'est"
+    },
+    {
+     "start": 60.279,
+     "end": 60.677,
+     "text": "encore"
+    },
+    {
+     "start": 60.737,
+     "end": 60.963,
+     "text": "la"
+    },
+    {
+     "start": 61.023,
+     "end": 61.421,
+     "text": "moitié"
+    },
+    {
+     "start": 61.481,
+     "end": 61.707,
+     "text": "de"
+    },
+    {
+     "start": 61.767,
+     "end": 61.993,
+     "text": "la"
+    },
+    {
+     "start": 62.053,
+     "end": 62.365,
+     "text": "dose"
+    },
+    {
+     "start": 62.425,
+     "end": 62.737,
+     "text": "dans"
+    },
+    {
+     "start": 62.797,
+     "end": 63.066,
+     "text": "ton"
+    },
+    {
+     "start": 63.126,
+     "end": 63.438,
+     "text": "sang"
+    },
+    {
+     "start": 63.498,
+     "end": 63.681,
+     "text": "à"
+    },
+    {
+     "start": 63.741,
+     "end": 64.311,
+     "text": "vingt-deux"
+    },
+    {
+     "start": 64.371,
+     "end": 64.769,
+     "text": "heures."
+    }
+   ]
+  },
+  {
+   "start": 65.149,
+   "end": 71.935,
+   "text": "Tu te couches donc avec un demi-café dans le corps, et tu te demandes pourquoi tu dors mal.",
+   "words": [
+    {
+     "start": 65.149,
+     "end": 65.375,
+     "text": "Tu"
+    },
+    {
+     "start": 65.435,
+     "end": 65.661,
+     "text": "te"
+    },
+    {
+     "start": 65.721,
+     "end": 66.162,
+     "text": "couches"
+    },
+    {
+     "start": 66.222,
+     "end": 66.534,
+     "text": "donc"
+    },
+    {
+     "start": 66.594,
+     "end": 66.906,
+     "text": "avec"
+    },
+    {
+     "start": 66.966,
+     "end": 67.192,
+     "text": "un"
+    },
+    {
+     "start": 67.252,
+     "end": 67.779,
+     "text": "demi-café"
+    },
+    {
+     "start": 67.839,
+     "end": 68.151,
+     "text": "dans"
+    },
+    {
+     "start": 68.211,
+     "end": 68.437,
+     "text": "le"
+    },
+    {
+     "start": 68.497,
+     "end": 68.852,
+     "text": "corps,"
+    },
+    {
+     "start": 69.062,
+     "end": 69.288,
+     "text": "et"
+    },
+    {
+     "start": 69.348,
+     "end": 69.574,
+     "text": "tu"
+    },
+    {
+     "start": 69.634,
+     "end": 69.86,
+     "text": "te"
+    },
+    {
+     "start": 69.92,
+     "end": 70.404,
+     "text": "demandes"
+    },
+    {
+     "start": 70.464,
+     "end": 70.948,
+     "text": "pourquoi"
+    },
+    {
+     "start": 71.008,
+     "end": 71.234,
+     "text": "tu"
+    },
+    {
+     "start": 71.294,
+     "end": 71.606,
+     "text": "dors"
+    },
+    {
+     "start": 71.666,
+     "end": 71.935,
+     "text": "mal."
+    }
+   ]
+  },
+  {
+   "start": 72.315,
+   "end": 81.148,
+   "text": "Ma règle est simple : plus de caféine après quatorze heures, et en trois semaines la plupart des gens sentent la différence.",
+   "words": [
+    {
+     "start": 72.315,
+     "end": 72.541,
+     "text": "Ma"
+    },
+    {
+     "start": 72.601,
+     "end": 72.956,
+     "text": "règle"
+    },
+    {
+     "start": 73.016,
+     "end": 73.285,
+     "text": "est"
+    },
+    {
+     "start": 73.345,
+     "end": 73.743,
+     "text": "simple"
+    },
+    {
+     "start": 73.803,
+     "end": 73.986,
+     "text": ":"
+    },
+    {
+     "start": 74.046,
+     "end": 74.358,
+     "text": "plus"
+    },
+    {
+     "start": 74.418,
+     "end": 74.644,
+     "text": "de"
+    },
+    {
+     "start": 74.704,
+     "end": 75.145,
+     "text": "caféine"
+    },
+    {
+     "start": 75.205,
+     "end": 75.56,
+     "text": "après"
+    },
+    {
+     "start": 75.62,
+     "end": 76.104,
+     "text": "quatorze"
+    },
+    {
+     "start": 76.164,
+     "end": 76.562,
+     "text": "heures,"
+    },
+    {
+     "start": 76.772,
+     "end": 76.998,
+     "text": "et"
+    },
+    {
+     "start": 77.058,
+     "end": 77.284,
+     "text": "en"
+    },
+    {
+     "start": 77.344,
+     "end": 77.699,
+     "text": "trois"
+    },
+    {
+     "start": 77.759,
+     "end": 78.243,
+     "text": "semaines"
+    },
+    {
+     "start": 78.303,
+     "end": 78.529,
+     "text": "la"
+    },
+    {
+     "start": 78.589,
+     "end": 79.03,
+     "text": "plupart"
+    },
+    {
+     "start": 79.09,
+     "end": 79.359,
+     "text": "des"
+    },
+    {
+     "start": 79.419,
+     "end": 79.731,
+     "text": "gens"
+    },
+    {
+     "start": 79.791,
+     "end": 80.232,
+     "text": "sentent"
+    },
+    {
+     "start": 80.292,
+     "end": 80.518,
+     "text": "la"
+    },
+    {
+     "start": 80.578,
+     "end": 81.148,
+     "text": "différence."
+    }
+   ]
+  },
+  {
+   "start": 82.228,
+   "end": 83.563,
+   "text": "D'accord, ça calme.",
+   "words": [
+    {
+     "start": 82.228,
+     "end": 82.712,
+     "text": "D'accord,"
+    },
+    {
+     "start": 82.922,
+     "end": 83.148,
+     "text": "ça"
+    },
+    {
+     "start": 83.208,
+     "end": 83.563,
+     "text": "calme."
+    }
+   ]
+  },
+  {
+   "start": 83.943,
+   "end": 88.669,
+   "text": "Moi j'en bois souvent vers dix-sept heures, donc je me sens visé.",
+   "words": [
+    {
+     "start": 83.943,
+     "end": 84.212,
+     "text": "Moi"
+    },
+    {
+     "start": 84.272,
+     "end": 84.584,
+     "text": "j'en"
+    },
+    {
+     "start": 84.644,
+     "end": 84.956,
+     "text": "bois"
+    },
+    {
+     "start": 85.016,
+     "end": 85.457,
+     "text": "souvent"
+    },
+    {
+     "start": 85.517,
+     "end": 85.829,
+     "text": "vers"
+    },
+    {
+     "start": 85.889,
+     "end": 86.373,
+     "text": "dix-sept"
+    },
+    {
+     "start": 86.433,
+     "end": 86.831,
+     "text": "heures,"
+    },
+    {
+     "start": 87.041,
+     "end": 87.353,
+     "text": "donc"
+    },
+    {
+     "start": 87.413,
+     "end": 87.639,
+     "text": "je"
+    },
+    {
+     "start": 87.699,
+     "end": 87.925,
+     "text": "me"
+    },
+    {
+     "start": 87.985,
+     "end": 88.297,
+     "text": "sens"
+    },
+    {
+     "start": 88.357,
+     "end": 88.669,
+     "text": "visé."
+    }
+   ]
+  },
+  {
+   "start": 89.049,
+   "end": 90.627,
+   "text": "Bon, on en reparlera.",
+   "words": [
+    {
+     "start": 89.049,
+     "end": 89.318,
+     "text": "Bon,"
+    },
+    {
+     "start": 89.528,
+     "end": 89.754,
+     "text": "on"
+    },
+    {
+     "start": 89.814,
+     "end": 90.04,
+     "text": "en"
+    },
+    {
+     "start": 90.1,
+     "end": 90.627,
+     "text": "reparlera."
+    }
+   ]
+  },
+  {
+   "start": 91.707,
+   "end": 93.922,
+   "text": "Parlons un peu de ton parcours.",
+   "words": [
+    {
+     "start": 91.707,
+     "end": 92.148,
+     "text": "Parlons"
+    },
+    {
+     "start": 92.208,
+     "end": 92.434,
+     "text": "un"
+    },
+    {
+     "start": 92.494,
+     "end": 92.763,
+     "text": "peu"
+    },
+    {
+     "start": 92.823,
+     "end": 93.049,
+     "text": "de"
+    },
+    {
+     "start": 93.109,
+     "end": 93.378,
+     "text": "ton"
+    },
+    {
+     "start": 93.438,
+     "end": 93.922,
+     "text": "parcours."
+    }
+   ]
+  },
+  {
+   "start": 94.302,
+   "end": 98.026,
+   "text": "Tu as commencé par la biologie marine, c'est ça ?",
+   "words": [
+    {
+     "start": 94.302,
+     "end": 94.528,
+     "text": "Tu"
+    },
+    {
+     "start": 94.588,
+     "end": 94.814,
+     "text": "as"
+    },
+    {
+     "start": 94.874,
+     "end": 95.358,
+     "text": "commencé"
+    },
+    {
+     "start": 95.418,
+     "end": 95.687,
+     "text": "par"
+    },
+    {
+     "start": 95.747,
+     "end": 95.973,
+     "text": "la"
+    },
+    {
+     "start": 96.033,
+     "end": 96.517,
+     "text": "biologie"
+    },
+    {
+     "start": 96.577,
+     "end": 96.975,
+     "text": "marine,"
+    },
+    {
+     "start": 97.185,
+     "end": 97.54,
+     "text": "c'est"
+    },
+    {
+     "start": 97.6,
+     "end": 97.826,
+     "text": "ça"
+    },
+    {
+     "start": 97.886,
+     "end": 98.026,
+     "text": "?"
+    }
+   ]
+  },
+  {
+   "start": 98.406,
+   "end": 105.886,
+   "text": "Oui, j'ai passé deux ans à étudier les rythmes des poissons de récif, puis je suis passée à l'humain.",
+   "words": [
+    {
+     "start": 98.406,
+     "end": 98.675,
+     "text": "Oui,"
+    },
+    {
+     "start": 98.885,
+     "end": 99.197,
+     "text": "j'ai"
+    },
+    {
+     "start": 99.257,
+     "end": 99.612,
+     "text": "passé"
+    },
+    {
+     "start": 99.672,
+     "end": 99.984,
+     "text": "deux"
+    },
+    {
+     "start": 100.044,
+     "end": 100.313,
+     "text": "ans"
+    },
+    {
+     "start": 100.373,
+     "end": 100.556,
+     "text": "à"
+    },
+    {
+     "start": 100.616,
+     "end": 101.057,
+     "text": "étudier"
+    },
+    {
+     "start": 101.117,
+     "end": 101.386,
+     "text": "les"
+    },
+    {
+     "start": 101.446,
+     "end": 101.887,
+     "text": "rythmes"
+    },
+    {
+     "start": 101.947,
+     "end": 102.216,
+     "text": "des"
+    },
+    {
+     "start": 102.276,
+     "end": 102.76,
+     "text": "poissons"
+    },
+    {
+     "start": 102.82,
+     "end": 103.046,
+     "text": "de"
+    },
+    {
+     "start": 103.106,
+     "end": 103.461,
+     "text": "récif,"
+    },
+    {
+     "start": 103.671,
+     "end": 103.983,
+     "text": "puis"
+    },
+    {
+     "start": 104.043,
+     "end": 104.269,
+     "text": "je"
+    },
+    {
+     "start": 104.329,
+     "end": 104.641,
+     "text": "suis"
+    },
+    {
+     "start": 104.701,
+     "end": 105.099,
+     "text": "passée"
+    },
+    {
+     "start": 105.159,
+     "end": 105.342,
+     "text": "à"
+    },
+    {
+     "start": 105.402,
+     "end": 105.886,
+     "text": "l'humain."
+    }
+   ]
+  },
+  {
+   "start": 106.266,
+   "end": 110.392,
+   "text": "C'est un détour, mais les mécanismes sont étonnamment proches.",
+   "words": [
+    {
+     "start": 106.266,
+     "end": 106.621,
+     "text": "C'est"
+    },
+    {
+     "start": 106.681,
+     "end": 106.907,
+     "text": "un"
+    },
+    {
+     "start": 106.967,
+     "end": 107.365,
+     "text": "détour,"
+    },
+    {
+     "start": 107.575,
+     "end": 107.887,
+     "text": "mais"
+    },
+    {
+     "start": 107.947,
+     "end": 108.216,
+     "text": "les"
+    },
+    {
+     "start": 108.276,
+     "end": 108.846,
+     "text": "mécanismes"
+    },
+    {
+     "start": 108.906,
+     "end": 109.218,
+     "text": "sont"
+    },
+    {
+     "start": 109.278,
+     "end": 109.891,
+     "text": "étonnamment"
+    },
+    {
+     "start": 109.951,
+     "end": 110.392,
+     "text": "proches."
+    }
+   ]
+  },
+  {
+   "start": 111.472,
+   "end": 118.222,
+   "text": "Il y a une idée reçue que je veux casser aujourd'hui : il ne faut pas dormir huit heures.",
+   "words": [
+    {
+     "start": 111.472,
+     "end": 111.698,
+     "text": "Il"
+    },
+    {
+     "start": 111.758,
+     "end": 111.941,
+     "text": "y"
+    },
+    {
+     "start": 112.001,
+     "end": 112.184,
+     "text": "a"
+    },
+    {
+     "start": 112.244,
+     "end": 112.513,
+     "text": "une"
+    },
+    {
+     "start": 112.573,
+     "end": 112.885,
+     "text": "idée"
+    },
+    {
+     "start": 112.945,
+     "end": 113.3,
+     "text": "reçue"
+    },
+    {
+     "start": 113.36,
+     "end": 113.629,
+     "text": "que"
+    },
+    {
+     "start": 113.689,
+     "end": 113.915,
+     "text": "je"
+    },
+    {
+     "start": 113.975,
+     "end": 114.287,
+     "text": "veux"
+    },
+    {
+     "start": 114.347,
+     "end": 114.745,
+     "text": "casser"
+    },
+    {
+     "start": 114.805,
+     "end": 115.418,
+     "text": "aujourd'hui"
+    },
+    {
+     "start": 115.478,
+     "end": 115.661,
+     "text": ":"
+    },
+    {
+     "start": 115.721,
+     "end": 115.947,
+     "text": "il"
+    },
+    {
+     "start": 116.007,
+     "end": 116.233,
+     "text": "ne"
+    },
+    {
+     "start": 116.293,
+     "end": 116.605,
+     "text": "faut"
+    },
+    {
+     "start": 116.665,
+     "end": 116.934,
+     "text": "pas"
+    },
+    {
+     "start": 116.994,
+     "end": 117.392,
+     "text": "dormir"
+    },
+    {
+     "start": 117.452,
+     "end": 117.764,
+     "text": "huit"
+    },
+    {
+     "start": 117.824,
+     "end": 118.222,
+     "text": "heures."
+    }
+   ]
+  },
+  {
+   "start": 118.602,
+   "end": 120.946,
+   "text": "Il faut dormir en cycles complets.",
+   "words": [
+    {
+     "start": 118.602,
+     "end": 118.828,
+     "text": "Il"
+    },
+    {
+     "start": 118.888,
+     "end": 119.2,
+     "text": "faut"
+    },
+    {
+     "start": 119.26,
+     "end": 119.658,
+     "text": "dormir"
+    },
+    {
+     "start": 119.718,
+     "end": 119.944,
+     "text": "en"
+    },
+    {
+     "start": 120.004,
+     "end": 120.402,
+     "text": "cycles"
+    },
+    {
+     "start": 120.462,
+     "end": 120.946,
+     "text": "complets."
+    }
+   ]
+  },
+  {
+   "start": 121.326,
+   "end": 131.797,
+   "text": "Un cycle dure à peu près quatre-vingt-dix minutes, et se réveiller au milieu d'un cycle, c'est ce qui te donne cette sensation de gueule de bois.",
+   "words": [
+    {
+     "start": 121.326,
+     "end": 121.552,
+     "text": "Un"
+    },
+    {
+     "start": 121.612,
+     "end": 121.967,
+     "text": "cycle"
+    },
+    {
+     "start": 122.027,
+     "end": 122.339,
+     "text": "dure"
+    },
+    {
+     "start": 122.399,
+     "end": 122.582,
+     "text": "à"
+    },
+    {
+     "start": 122.642,
+     "end": 122.911,
+     "text": "peu"
+    },
+    {
+     "start": 122.971,
+     "end": 123.283,
+     "text": "près"
+    },
+    {
+     "start": 123.343,
+     "end": 124.171,
+     "text": "quatre-vingt-dix"
+    },
+    {
+     "start": 124.231,
+     "end": 124.672,
+     "text": "minutes,"
+    },
+    {
+     "start": 124.882,
+     "end": 125.108,
+     "text": "et"
+    },
+    {
+     "start": 125.168,
+     "end": 125.394,
+     "text": "se"
+    },
+    {
+     "start": 125.454,
+     "end": 125.981,
+     "text": "réveiller"
+    },
+    {
+     "start": 126.041,
+     "end": 126.267,
+     "text": "au"
+    },
+    {
+     "start": 126.327,
+     "end": 126.725,
+     "text": "milieu"
+    },
+    {
+     "start": 126.785,
+     "end": 127.097,
+     "text": "d'un"
+    },
+    {
+     "start": 127.157,
+     "end": 127.512,
+     "text": "cycle,"
+    },
+    {
+     "start": 127.722,
+     "end": 128.077,
+     "text": "c'est"
+    },
+    {
+     "start": 128.137,
+     "end": 128.363,
+     "text": "ce"
+    },
+    {
+     "start": 128.423,
+     "end": 128.692,
+     "text": "qui"
+    },
+    {
+     "start": 128.752,
+     "end": 128.978,
+     "text": "te"
+    },
+    {
+     "start": 129.038,
+     "end": 129.393,
+     "text": "donne"
+    },
+    {
+     "start": 129.453,
+     "end": 129.808,
+     "text": "cette"
+    },
+    {
+     "start": 129.868,
+     "end": 130.395,
+     "text": "sensation"
+    },
+    {
+     "start": 130.455,
+     "end": 130.681,
+     "text": "de"
+    },
+    {
+     "start": 130.741,
+     "end": 131.139,
+     "text": "gueule"
+    },
+    {
+     "start": 131.199,
+     "end": 131.425,
+     "text": "de"
+    },
+    {
+     "start": 131.485,
+     "end": 131.797,
+     "text": "bois."
+    }
+   ]
+  },
+  {
+   "start": 132.177,
+   "end": 138.384,
+   "text": "Donc sept heures et demie, soit cinq cycles, c'est souvent mieux que huit heures pile.",
+   "words": [
+    {
+     "start": 132.177,
+     "end": 132.489,
+     "text": "Donc"
+    },
+    {
+     "start": 132.549,
+     "end": 132.861,
+     "text": "sept"
+    },
+    {
+     "start": 132.921,
+     "end": 133.319,
+     "text": "heures"
+    },
+    {
+     "start": 133.379,
+     "end": 133.605,
+     "text": "et"
+    },
+    {
+     "start": 133.665,
+     "end": 134.02,
+     "text": "demie,"
+    },
+    {
+     "start": 134.23,
+     "end": 134.542,
+     "text": "soit"
+    },
+    {
+     "start": 134.602,
+     "end": 134.914,
+     "text": "cinq"
+    },
+    {
+     "start": 134.974,
+     "end": 135.372,
+     "text": "cycles,"
+    },
+    {
+     "start": 135.582,
+     "end": 135.937,
+     "text": "c'est"
+    },
+    {
+     "start": 135.997,
+     "end": 136.438,
+     "text": "souvent"
+    },
+    {
+     "start": 136.498,
+     "end": 136.853,
+     "text": "mieux"
+    },
+    {
+     "start": 136.913,
+     "end": 137.182,
+     "text": "que"
+    },
+    {
+     "start": 137.242,
+     "end": 137.554,
+     "text": "huit"
+    },
+    {
+     "start": 137.614,
+     "end": 138.012,
+     "text": "heures"
+    },
+    {
+     "start": 138.072,
+     "end": 138.384,
+     "text": "pile."
+    }
+   ]
+  },
+  {
+   "start": 138.764,
+   "end": 148.885,
+   "text": "Essaie une semaine de compter à rebours depuis ton réveil par tranches de quatre-vingt-dix minutes, et dis-moi si tu ne te sens pas plus frais.",
+   "words": [
+    {
+     "start": 138.764,
+     "end": 139.162,
+     "text": "Essaie"
+    },
+    {
+     "start": 139.222,
+     "end": 139.491,
+     "text": "une"
+    },
+    {
+     "start": 139.551,
+     "end": 139.992,
+     "text": "semaine"
+    },
+    {
+     "start": 140.052,
+     "end": 140.278,
+     "text": "de"
+    },
+    {
+     "start": 140.338,
+     "end": 140.779,
+     "text": "compter"
+    },
+    {
+     "start": 140.839,
+     "end": 141.022,
+     "text": "à"
+    },
+    {
+     "start": 141.082,
+     "end": 141.523,
+     "text": "rebours"
+    },
+    {
+     "start": 141.583,
+     "end": 141.981,
+     "text": "depuis"
+    },
+    {
+     "start": 142.041,
+     "end": 142.31,
+     "text": "ton"
+    },
+    {
+     "start": 142.37,
+     "end": 142.768,
+     "text": "réveil"
+    },
+    {
+     "start": 142.828,
+     "end": 143.097,
+     "text": "par"
+    },
+    {
+     "start": 143.157,
+     "end": 143.641,
+     "text": "tranches"
+    },
+    {
+     "start": 143.701,
+     "end": 143.927,
+     "text": "de"
+    },
+    {
+     "start": 143.987,
+     "end": 144.815,
+     "text": "quatre-vingt-dix"
+    },
+    {
+     "start": 144.875,
+     "end": 145.316,
+     "text": "minutes,"
+    },
+    {
+     "start": 145.526,
+     "end": 145.752,
+     "text": "et"
+    },
+    {
+     "start": 145.812,
+     "end": 146.253,
+     "text": "dis-moi"
+    },
+    {
+     "start": 146.313,
+     "end": 146.539,
+     "text": "si"
+    },
+    {
+     "start": 146.599,
+     "end": 146.825,
+     "text": "tu"
+    },
+    {
+     "start": 146.885,
+     "end": 147.111,
+     "text": "ne"
+    },
+    {
+     "start": 147.171,
+     "end": 147.397,
+     "text": "te"
+    },
+    {
+     "start": 147.457,
+     "end": 147.769,
+     "text": "sens"
+    },
+    {
+     "start": 147.829,
+     "end": 148.098,
+     "text": "pas"
+    },
+    {
+     "start": 148.158,
+     "end": 148.47,
+     "text": "plus"
+    },
+    {
+     "start": 148.53,
+     "end": 148.885,
+     "text": "frais."
+    }
+   ]
+  },
+  {
+   "start": 149.965,
+   "end": 153.818,
+   "text": "C'est fou, je n'avais jamais vu les choses comme ça.",
+   "words": [
+    {
+     "start": 149.965,
+     "end": 150.32,
+     "text": "C'est"
+    },
+    {
+     "start": 150.38,
+     "end": 150.649,
+     "text": "fou,"
+    },
+    {
+     "start": 150.859,
+     "end": 151.085,
+     "text": "je"
+    },
+    {
+     "start": 151.145,
+     "end": 151.586,
+     "text": "n'avais"
+    },
+    {
+     "start": 151.646,
+     "end": 152.044,
+     "text": "jamais"
+    },
+    {
+     "start": 152.104,
+     "end": 152.33,
+     "text": "vu"
+    },
+    {
+     "start": 152.39,
+     "end": 152.659,
+     "text": "les"
+    },
+    {
+     "start": 152.719,
+     "end": 153.117,
+     "text": "choses"
+    },
+    {
+     "start": 153.177,
+     "end": 153.532,
+     "text": "comme"
+    },
+    {
+     "start": 153.592,
+     "end": 153.818,
+     "text": "ça."
+    }
+   ]
+  },
+  {
+   "start": 154.198,
+   "end": 155.933,
+   "text": "Et la sieste, alors ?",
+   "words": [
+    {
+     "start": 154.198,
+     "end": 154.424,
+     "text": "Et"
+    },
+    {
+     "start": 154.484,
+     "end": 154.71,
+     "text": "la"
+    },
+    {
+     "start": 154.77,
+     "end": 155.168,
+     "text": "sieste,"
+    },
+    {
+     "start": 155.378,
+     "end": 155.733,
+     "text": "alors"
+    },
+    {
+     "start": 155.793,
+     "end": 155.933,
+     "text": "?"
+    }
+   ]
+  },
+  {
+   "start": 156.313,
+   "end": 161.103,
+   "text": "La sieste, c'est un vaste sujet, on pourrait y passer une heure.",
+   "words": [
+    {
+     "start": 156.313,
+     "end": 156.539,
+     "text": "La"
+    },
+    {
+     "start": 156.599,
+     "end": 156.997,
+     "text": "sieste,"
+    },
+    {
+     "start": 157.207,
+     "end": 157.562,
+     "text": "c'est"
+    },
+    {
+     "start": 157.622,
+     "end": 157.848,
+     "text": "un"
+    },
+    {
+     "start": 157.908,
+     "end": 158.263,
+     "text": "vaste"
+    },
+    {
+     "start": 158.323,
+     "end": 158.678,
+     "text": "sujet,"
+    },
+    {
+     "start": 158.888,
+     "end": 159.114,
+     "text": "on"
+    },
+    {
+     "start": 159.174,
+     "end": 159.658,
+     "text": "pourrait"
+    },
+    {
+     "start": 159.718,
+     "end": 159.901,
+     "text": "y"
+    },
+    {
+     "start": 159.961,
+     "end": 160.359,
+     "text": "passer"
+    },
+    {
+     "start": 160.419,
+     "end": 160.688,
+     "text": "une"
+    },
+    {
+     "start": 160.748,
+     "end": 161.103,
+     "text": "heure."
+    }
+   ]
+  },
+  {
+   "start": 162.183,
+   "end": 165.335,
+   "text": "Bref, on parlait tout à l'heure des écrans.",
+   "words": [
+    {
+     "start": 162.183,
+     "end": 162.495,
+     "text": "Bref,"
+    },
+    {
+     "start": 162.705,
+     "end": 162.931,
+     "text": "on"
+    },
+    {
+     "start": 162.991,
+     "end": 163.432,
+     "text": "parlait"
+    },
+    {
+     "start": 163.492,
+     "end": 163.804,
+     "text": "tout"
+    },
+    {
+     "start": 163.864,
+     "end": 164.047,
+     "text": "à"
+    },
+    {
+     "start": 164.107,
+     "end": 164.548,
+     "text": "l'heure"
+    },
+    {
+     "start": 164.608,
+     "end": 164.877,
+     "text": "des"
+    },
+    {
+     "start": 164.937,
+     "end": 165.335,
+     "text": "écrans."
+    }
+   ]
+  },
+  {
+   "start": 165.715,
+   "end": 169.06,
+   "text": "Oui, la lumière bleue, tout le monde connaît.",
+   "words": [
+    {
+     "start": 165.715,
+     "end": 165.984,
+     "text": "Oui,"
+    },
+    {
+     "start": 166.194,
+     "end": 166.42,
+     "text": "la"
+    },
+    {
+     "start": 166.48,
+     "end": 166.921,
+     "text": "lumière"
+    },
+    {
+     "start": 166.981,
+     "end": 167.336,
+     "text": "bleue,"
+    },
+    {
+     "start": 167.546,
+     "end": 167.858,
+     "text": "tout"
+    },
+    {
+     "start": 167.918,
+     "end": 168.144,
+     "text": "le"
+    },
+    {
+     "start": 168.204,
+     "end": 168.559,
+     "text": "monde"
+    },
+    {
+     "start": 168.619,
+     "end": 169.06,
+     "text": "connaît."
+    }
+   ]
+  },
+  {
+   "start": 169.44,
+   "end": 172.685,
+   "text": "Je ne vais pas répéter ce qu'on lit partout.",
+   "words": [
+    {
+     "start": 169.44,
+     "end": 169.666,
+     "text": "Je"
+    },
+    {
+     "start": 169.726,
+     "end": 169.952,
+     "text": "ne"
+    },
+    {
+     "start": 170.012,
+     "end": 170.324,
+     "text": "vais"
+    },
+    {
+     "start": 170.384,
+     "end": 170.653,
+     "text": "pas"
+    },
+    {
+     "start": 170.713,
+     "end": 171.154,
+     "text": "répéter"
+    },
+    {
+     "start": 171.214,
+     "end": 171.44,
+     "text": "ce"
+    },
+    {
+     "start": 171.5,
+     "end": 171.855,
+     "text": "qu'on"
+    },
+    {
+     "start": 171.915,
+     "end": 172.184,
+     "text": "lit"
+    },
+    {
+     "start": 172.244,
+     "end": 172.685,
+     "text": "partout."
+    }
+   ]
+  },
+  {
+   "start": 173.765,
+   "end": 182.318,
+   "text": "Par contre, ce que presque personne ne sait, c'est que le geste le plus puissant pour bien dormir se fait le matin.",
+   "words": [
+    {
+     "start": 173.765,
+     "end": 174.034,
+     "text": "Par"
+    },
+    {
+     "start": 174.094,
+     "end": 174.492,
+     "text": "contre,"
+    },
+    {
+     "start": 174.702,
+     "end": 174.928,
+     "text": "ce"
+    },
+    {
+     "start": 174.988,
+     "end": 175.257,
+     "text": "que"
+    },
+    {
+     "start": 175.317,
+     "end": 175.758,
+     "text": "presque"
+    },
+    {
+     "start": 175.818,
+     "end": 176.302,
+     "text": "personne"
+    },
+    {
+     "start": 176.362,
+     "end": 176.588,
+     "text": "ne"
+    },
+    {
+     "start": 176.648,
+     "end": 176.96,
+     "text": "sait,"
+    },
+    {
+     "start": 177.17,
+     "end": 177.525,
+     "text": "c'est"
+    },
+    {
+     "start": 177.585,
+     "end": 177.854,
+     "text": "que"
+    },
+    {
+     "start": 177.914,
+     "end": 178.14,
+     "text": "le"
+    },
+    {
+     "start": 178.2,
+     "end": 178.555,
+     "text": "geste"
+    },
+    {
+     "start": 178.615,
+     "end": 178.841,
+     "text": "le"
+    },
+    {
+     "start": 178.901,
+     "end": 179.213,
+     "text": "plus"
+    },
+    {
+     "start": 179.273,
+     "end": 179.757,
+     "text": "puissant"
+    },
+    {
+     "start": 179.817,
+     "end": 180.129,
+     "text": "pour"
+    },
+    {
+     "start": 180.189,
+     "end": 180.501,
+     "text": "bien"
+    },
+    {
+     "start": 180.561,
+     "end": 180.959,
+     "text": "dormir"
+    },
+    {
+     "start": 181.019,
+     "end": 181.245,
+     "text": "se"
+    },
+    {
+     "start": 181.305,
+     "end": 181.617,
+     "text": "fait"
+    },
+    {
+     "start": 181.677,
+     "end": 181.903,
+     "text": "le"
+    },
+    {
+     "start": 181.963,
+     "end": 182.318,
+     "text": "matin."
+    }
+   ]
+  },
+  {
+   "start": 182.698,
+   "end": 187.689,
+   "text": "Dix minutes de lumière du jour dans la première heure après le réveil.",
+   "words": [
+    {
+     "start": 182.698,
+     "end": 182.967,
+     "text": "Dix"
+    },
+    {
+     "start": 183.027,
+     "end": 183.468,
+     "text": "minutes"
+    },
+    {
+     "start": 183.528,
+     "end": 183.754,
+     "text": "de"
+    },
+    {
+     "start": 183.814,
+     "end": 184.255,
+     "text": "lumière"
+    },
+    {
+     "start": 184.315,
+     "end": 184.541,
+     "text": "du"
+    },
+    {
+     "start": 184.601,
+     "end": 184.913,
+     "text": "jour"
+    },
+    {
+     "start": 184.973,
+     "end": 185.285,
+     "text": "dans"
+    },
+    {
+     "start": 185.345,
+     "end": 185.571,
+     "text": "la"
+    },
+    {
+     "start": 185.631,
+     "end": 186.115,
+     "text": "première"
+    },
+    {
+     "start": 186.175,
+     "end": 186.53,
+     "text": "heure"
+    },
+    {
+     "start": 186.59,
+     "end": 186.945,
+     "text": "après"
+    },
+    {
+     "start": 187.005,
+     "end": 187.231,
+     "text": "le"
+    },
+    {
+     "start": 187.291,
+     "end": 187.689,
+     "text": "réveil."
+    }
+   ]
+  },
+  {
+   "start": 188.069,
+   "end": 190.234,
+   "text": "Pas derrière une vitre, dehors.",
+   "words": [
+    {
+     "start": 188.069,
+     "end": 188.338,
+     "text": "Pas"
+    },
+    {
+     "start": 188.398,
+     "end": 188.882,
+     "text": "derrière"
+    },
+    {
+     "start": 188.942,
+     "end": 189.211,
+     "text": "une"
+    },
+    {
+     "start": 189.271,
+     "end": 189.626,
+     "text": "vitre,"
+    },
+    {
+     "start": 189.836,
+     "end": 190.234,
+     "text": "dehors."
+    }
+   ]
+  },
+  {
+   "start": 190.614,
+   "end": 197.48,
+   "text": "Ça règle ton horloge interne et ça programme ton envie de dormir environ quatorze heures plus tard.",
+   "words": [
+    {
+     "start": 190.614,
+     "end": 190.84,
+     "text": "Ça"
+    },
+    {
+     "start": 190.9,
+     "end": 191.255,
+     "text": "règle"
+    },
+    {
+     "start": 191.315,
+     "end": 191.584,
+     "text": "ton"
+    },
+    {
+     "start": 191.644,
+     "end": 192.085,
+     "text": "horloge"
+    },
+    {
+     "start": 192.145,
+     "end": 192.586,
+     "text": "interne"
+    },
+    {
+     "start": 192.646,
+     "end": 192.872,
+     "text": "et"
+    },
+    {
+     "start": 192.932,
+     "end": 193.158,
+     "text": "ça"
+    },
+    {
+     "start": 193.218,
+     "end": 193.745,
+     "text": "programme"
+    },
+    {
+     "start": 193.805,
+     "end": 194.074,
+     "text": "ton"
+    },
+    {
+     "start": 194.134,
+     "end": 194.489,
+     "text": "envie"
+    },
+    {
+     "start": 194.549,
+     "end": 194.775,
+     "text": "de"
+    },
+    {
+     "start": 194.835,
+     "end": 195.233,
+     "text": "dormir"
+    },
+    {
+     "start": 195.293,
+     "end": 195.734,
+     "text": "environ"
+    },
+    {
+     "start": 195.794,
+     "end": 196.278,
+     "text": "quatorze"
+    },
+    {
+     "start": 196.338,
+     "end": 196.736,
+     "text": "heures"
+    },
+    {
+     "start": 196.796,
+     "end": 197.108,
+     "text": "plus"
+    },
+    {
+     "start": 197.168,
+     "end": 197.48,
+     "text": "tard."
+    }
+   ]
+  },
+  {
+   "start": 197.86,
+   "end": 204.525,
+   "text": "Autrement dit, ta nuit se prépare au petit-déjeuner, pas au moment où tu poses ton téléphone.",
+   "words": [
+    {
+     "start": 197.86,
+     "end": 198.387,
+     "text": "Autrement"
+    },
+    {
+     "start": 198.447,
+     "end": 198.716,
+     "text": "dit,"
+    },
+    {
+     "start": 198.926,
+     "end": 199.152,
+     "text": "ta"
+    },
+    {
+     "start": 199.212,
+     "end": 199.524,
+     "text": "nuit"
+    },
+    {
+     "start": 199.584,
+     "end": 199.81,
+     "text": "se"
+    },
+    {
+     "start": 199.87,
+     "end": 200.311,
+     "text": "prépare"
+    },
+    {
+     "start": 200.371,
+     "end": 200.597,
+     "text": "au"
+    },
+    {
+     "start": 200.657,
+     "end": 201.399,
+     "text": "petit-déjeuner,"
+    },
+    {
+     "start": 201.609,
+     "end": 201.878,
+     "text": "pas"
+    },
+    {
+     "start": 201.938,
+     "end": 202.164,
+     "text": "au"
+    },
+    {
+     "start": 202.224,
+     "end": 202.622,
+     "text": "moment"
+    },
+    {
+     "start": 202.682,
+     "end": 202.908,
+     "text": "où"
+    },
+    {
+     "start": 202.968,
+     "end": 203.194,
+     "text": "tu"
+    },
+    {
+     "start": 203.254,
+     "end": 203.609,
+     "text": "poses"
+    },
+    {
+     "start": 203.669,
+     "end": 203.938,
+     "text": "ton"
+    },
+    {
+     "start": 203.998,
+     "end": 204.525,
+     "text": "téléphone."
+    }
+   ]
+  },
+  {
+   "start": 205.605,
+   "end": 208.385,
+   "text": "Bon, c'est l'heure de la petite pause.",
+   "words": [
+    {
+     "start": 205.605,
+     "end": 205.874,
+     "text": "Bon,"
+    },
+    {
+     "start": 206.084,
+     "end": 206.439,
+     "text": "c'est"
+    },
+    {
+     "start": 206.499,
+     "end": 206.94,
+     "text": "l'heure"
+    },
+    {
+     "start": 207.0,
+     "end": 207.226,
+     "text": "de"
+    },
+    {
+     "start": 207.286,
+     "end": 207.512,
+     "text": "la"
+    },
+    {
+     "start": 207.572,
+     "end": 207.97,
+     "text": "petite"
+    },
+    {
+     "start": 208.03,
+     "end": 208.385,
+     "text": "pause."
+    }
+   ]
+  },
+  {
+   "start": 208.765,
+   "end": 211.939,
+   "text": "On se retrouve juste après pour vos questions.",
+   "words": [
+    {
+     "start": 208.765,
+     "end": 208.991,
+     "text": "On"
+    },
+    {
+     "start": 209.051,
+     "end": 209.277,
+     "text": "se"
+    },
+    {
+     "start": 209.337,
+     "end": 209.821,
+     "text": "retrouve"
+    },
+    {
+     "start": 209.881,
+     "end": 210.236,
+     "text": "juste"
+    },
+    {
+     "start": 210.296,
+     "end": 210.651,
+     "text": "après"
+    },
+    {
+     "start": 210.711,
+     "end": 211.023,
+     "text": "pour"
+    },
+    {
+     "start": 211.083,
+     "end": 211.352,
+     "text": "vos"
+    },
+    {
+     "start": 211.412,
+     "end": 211.939,
+     "text": "questions."
+    }
+   ]
+  },
+  {
+   "start": 212.319,
+   "end": 217.682,
+   "text": "Et n'oubliez pas de vous abonner et d'activer la cloche pour ne rien rater.",
+   "words": [
+    {
+     "start": 212.319,
+     "end": 212.545,
+     "text": "Et"
+    },
+    {
+     "start": 212.605,
+     "end": 213.132,
+     "text": "n'oubliez"
+    },
+    {
+     "start": 213.192,
+     "end": 213.461,
+     "text": "pas"
+    },
+    {
+     "start": 213.521,
+     "end": 213.747,
+     "text": "de"
+    },
+    {
+     "start": 213.807,
+     "end": 214.119,
+     "text": "vous"
+    },
+    {
+     "start": 214.179,
+     "end": 214.62,
+     "text": "abonner"
+    },
+    {
+     "start": 214.68,
+     "end": 214.906,
+     "text": "et"
+    },
+    {
+     "start": 214.966,
+     "end": 215.493,
+     "text": "d'activer"
+    },
+    {
+     "start": 215.553,
+     "end": 215.779,
+     "text": "la"
+    },
+    {
+     "start": 215.839,
+     "end": 216.237,
+     "text": "cloche"
+    },
+    {
+     "start": 216.297,
+     "end": 216.609,
+     "text": "pour"
+    },
+    {
+     "start": 216.669,
+     "end": 216.895,
+     "text": "ne"
+    },
+    {
+     "start": 216.955,
+     "end": 217.267,
+     "text": "rien"
+    },
+    {
+     "start": 217.327,
+     "end": 217.682,
+     "text": "rater."
+    }
+   ]
+  },
+  {
+   "start": 218.762,
+   "end": 221.235,
+   "text": "Merci Camille pour tous ces conseils.",
+   "words": [
+    {
+     "start": 218.762,
+     "end": 219.117,
+     "text": "Merci"
+    },
+    {
+     "start": 219.177,
+     "end": 219.618,
+     "text": "Camille"
+    },
+    {
+     "start": 219.678,
+     "end": 219.99,
+     "text": "pour"
+    },
+    {
+     "start": 220.05,
+     "end": 220.362,
+     "text": "tous"
+    },
+    {
+     "start": 220.422,
+     "end": 220.691,
+     "text": "ces"
+    },
+    {
+     "start": 220.751,
+     "end": 221.235,
+     "text": "conseils."
+    }
+   ]
+  },
+  {
+   "start": 221.615,
+   "end": 224.159,
+   "text": "Où est-ce qu'on peut te retrouver ?",
+   "words": [
+    {
+     "start": 221.615,
+     "end": 221.841,
+     "text": "Où"
+    },
+    {
+     "start": 221.901,
+     "end": 222.299,
+     "text": "est-ce"
+    },
+    {
+     "start": 222.359,
+     "end": 222.714,
+     "text": "qu'on"
+    },
+    {
+     "start": 222.774,
+     "end": 223.086,
+     "text": "peut"
+    },
+    {
+     "start": 223.146,
+     "end": 223.372,
+     "text": "te"
+    },
+    {
+     "start": 223.432,
+     "end": 223.959,
+     "text": "retrouver"
+    },
+    {
+     "start": 224.019,
+     "end": 224.159,
+     "text": "?"
+    }
+   ]
+  },
+  {
+   "start": 224.539,
+   "end": 230.396,
+   "text": "Sur mon site et sur les réseaux, je partage une fiche récapitulative chaque semaine.",
+   "words": [
+    {
+     "start": 224.539,
+     "end": 224.808,
+     "text": "Sur"
+    },
+    {
+     "start": 224.868,
+     "end": 225.137,
+     "text": "mon"
+    },
+    {
+     "start": 225.197,
+     "end": 225.509,
+     "text": "site"
+    },
+    {
+     "start": 225.569,
+     "end": 225.795,
+     "text": "et"
+    },
+    {
+     "start": 225.855,
+     "end": 226.124,
+     "text": "sur"
+    },
+    {
+     "start": 226.184,
+     "end": 226.453,
+     "text": "les"
+    },
+    {
+     "start": 226.513,
+     "end": 226.954,
+     "text": "réseaux,"
+    },
+    {
+     "start": 227.164,
+     "end": 227.39,
+     "text": "je"
+    },
+    {
+     "start": 227.45,
+     "end": 227.891,
+     "text": "partage"
+    },
+    {
+     "start": 227.951,
+     "end": 228.22,
+     "text": "une"
+    },
+    {
+     "start": 228.28,
+     "end": 228.635,
+     "text": "fiche"
+    },
+    {
+     "start": 228.695,
+     "end": 229.437,
+     "text": "récapitulative"
+    },
+    {
+     "start": 229.497,
+     "end": 229.895,
+     "text": "chaque"
+    },
+    {
+     "start": 229.955,
+     "end": 230.396,
+     "text": "semaine."
+    }
+   ]
+  },
+  {
+   "start": 230.776,
+   "end": 235.087,
+   "text": "Merci à tous de nous avoir écoutés, à la semaine prochaine.",
+   "words": [
+    {
+     "start": 230.776,
+     "end": 231.131,
+     "text": "Merci"
+    },
+    {
+     "start": 231.191,
+     "end": 231.374,
+     "text": "à"
+    },
+    {
+     "start": 231.434,
+     "end": 231.746,
+     "text": "tous"
+    },
+    {
+     "start": 231.806,
+     "end": 232.032,
+     "text": "de"
+    },
+    {
+     "start": 232.092,
+     "end": 232.404,
+     "text": "nous"
+    },
+    {
+     "start": 232.464,
+     "end": 232.819,
+     "text": "avoir"
+    },
+    {
+     "start": 232.879,
+     "end": 233.32,
+     "text": "écoutés,"
+    },
+    {
+     "start": 233.53,
+     "end": 233.713,
+     "text": "à"
+    },
+    {
+     "start": 233.773,
+     "end": 233.999,
+     "text": "la"
+    },
+    {
+     "start": 234.059,
+     "end": 234.5,
+     "text": "semaine"
+    },
+    {
+     "start": 234.56,
+     "end": 235.087,
+     "text": "prochaine."
+    }
+   ]
+  }
+ ]
+}

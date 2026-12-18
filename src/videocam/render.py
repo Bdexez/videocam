@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
-from .config import RenderConfig
+from .config import PlatformLimits, RenderConfig
+from .cutpoints import guard_jump_cuts, refine_bounds, rms_envelope
 from .models import Clip, Word
-from .reframe import CropPlan, ensure_face_model, plan_crop, track_faces
-from .subtitles import build_ass, clip_words
+from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
+from .subtitles import build_ass, clip_words, series_label
+from .timing import Timings, maybe_stage
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +173,124 @@ def compute_kept_segments(duration: float, silences: list[tuple[float, float]],
     return kept or [(0.0, duration)]
 
 
+FILLER_STRIP = ".,!?…;:\"'«»()[]-– "
+
+
+def normalize_word(text: str) -> str:
+    return text.lower().strip(FILLER_STRIP)
+
+
+def plan_word_cuts(words: list[Word], duration: float, min_gap: float, keep_s: float = 0.25,
+                   fillers: set[str] | frozenset[str] = frozenset()) -> tuple[list[tuple[float, float]], list[Word]]:
+    """Jump-cuts calculés depuis les mots Whisper (temps relatifs au clip) au lieu du niveau sonore :
+    un trou entre deux mots ≥ `min_gap` est raccourci à `keep_s` ; un mot de remplissage est retiré avec
+    les pauses qui l'entourent. Renvoie les segments gardés et les mots restants (pour les sous-titres)."""
+    is_filler = [normalize_word(w.text) in fillers for w in words]
+    kept_words = [w for w, f in zip(words, is_filler) if not f]
+    if not kept_words:
+        return [(0.0, duration)], words
+    silences: list[tuple[float, float]] = []
+    first_kept = next(i for i, f in enumerate(is_filler) if not f)
+    if first_kept > 0:  # remplissage en tout début de clip
+        silences.append((words[0].start, words[first_kept].start))
+    prev = words[first_kept]
+    had_filler = False
+    for w, filler in zip(words[first_kept + 1:], is_filler[first_kept + 1:]):
+        if filler:
+            had_filler = True
+            continue
+        gap = w.start - prev.end
+        if gap >= min_gap or (had_filler and gap > keep_s):
+            silences.append((prev.end, w.start))
+        prev, had_filler = w, False
+    if had_filler:  # remplissage en toute fin
+        silences.append((prev.end, words[-1].end))
+    return compute_kept_segments(duration, silences, keep_s=keep_s), kept_words
+
+
+def ordered_pieces(kept: list[tuple[float, float]], spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Morceaux de la timeline finale, dans l'ordre de `spans` (qui peut revenir en arrière : cold open),
+    chacun réduit aux parties gardées par les jump-cuts (`kept`, triés)."""
+    out: list[tuple[float, float]] = []
+    for sa, sb in spans:
+        for ka, kb in kept:
+            a, b = max(sa, ka), min(sb, kb)
+            if b - a >= 0.05:
+                out.append((round(a, 4), round(b, 4)))
+    return out
+
+
+def timeline_words(words: list[Word], pieces: list[tuple[float, float]]) -> list[Word]:
+    """Mots recalés sur la timeline finale ; un mot repris deux fois (cold open) apparaît deux fois."""
+    out: list[Word] = []
+    acc = 0.0
+    for a, b in pieces:
+        for w in words:
+            overlap = min(b, w.end) - max(a, w.start)
+            if overlap > 0.5 * max(w.end - w.start, 0.01):
+                ns = round(acc + max(0.0, w.start - a), 3)
+                ne = round(acc + min(b, w.end) - a, 3)
+                out.append(Word(start=ns, end=max(ne, round(ns + 0.05, 3)), text=w.text))
+        acc += b - a
+    return out
+
+
+def cold_open_span(words: list[Word], duration: float, target_s: float = 2.5) -> tuple[float, float] | None:
+    """Les 2 à 3 dernières secondes de la chute (temps du clip), commencées sur un début de mot, de
+    préférence un début de phrase. None s'il n'y a pas assez de mots."""
+    tail = [w for w in words if w.end <= duration + 0.05]
+    if len(tail) < 2:
+        return None
+    end = min(duration, tail[-1].end + 0.15)
+    cands = [i for i, w in enumerate(tail) if 2.0 <= end - w.start <= 3.0]
+    if not cands:
+        return None
+    sentence = [i for i in cands if i > 0 and tail[i - 1].text.rstrip().endswith((".", "!", "?", "…"))]
+    i = min(sentence or cands, key=lambda k: abs(end - tail[k].start - target_s))
+    return (round(max(0.0, tail[i].start - 0.05), 3), round(end, 3))
+
+
+def crop_command_lines(keyframes: list[tuple[float, int]], label: str, motion: str = "cut", ease_s: float = 0.25,
+                       fps: float = 30.0, cuts: list[float] | None = None) -> list[tuple[float, int]]:
+    """Commandes sendcmd (t, x) du recadrage. En mode « ease », un déplacement à l'intérieur d'un plan devient
+    un glissement (courbe en S, une commande par image sur `ease_s`) ; sur un changement de plan il reste
+    instantané. Une commande toutes les 1/fps s : c'est ce que ffmpeg applique image par image."""
+    out: list[tuple[float, int]] = []
+    if not keyframes:
+        return out
+    prev = keyframes[0][1]
+    for k, (t, x) in enumerate(keyframes[1:], start=1):
+        nxt = keyframes[k + 1][0] if k + 1 < len(keyframes) else math.inf
+        on_cut = any(abs(t - c) < 0.06 for c in (cuts or []))
+        if motion == "ease" and not on_cut and x != prev:
+            n = max(1, round(ease_s * fps))
+            for i in range(1, n + 1):
+                ti = t + (i - 1) / fps
+                if ti >= nxt - 1e-6:
+                    break
+                u = i / n
+                xi = int(round((prev + (x - prev) * u * u * (3 - 2 * u)) / 2)) * 2
+                out.append((round(ti, 3), xi))
+            if out and out[-1][1] != x:
+                out[-1] = (out[-1][0], x)
+        else:
+            out.append((round(t, 3), x))
+        prev = x
+    return out
+
+
+def max_frame_step(keyframes: list[tuple[float, int]], lines: list[tuple[float, int]],
+                   cuts: list[float] | None = None) -> int:
+    """Plus grand déplacement du cadre d'une image à la suivante, hors changements de plan (bench)."""
+    prev = keyframes[0][1] if keyframes else 0
+    worst = 0
+    for t, x in lines:
+        if not any(abs(t - c) < 0.06 for c in (cuts or [])):
+            worst = max(worst, abs(x - prev))
+        prev = x
+    return worst
+
+
 def remap_time(t: float, kept: list[tuple[float, float]]) -> float:
     """Projette un instant d'origine dans la timeline compactée après jump-cuts."""
     acc = 0.0
@@ -193,9 +314,33 @@ def remap_words(words: list[Word], kept: list[tuple[float, float]]) -> list[Word
     return out
 
 
+def hold_filter(head_s: float, tail_s: float, duration: float) -> str:
+    """Fige la première image après `head_s` (et la dernière avant `duration - tail_s`) : aucune image de
+    l'autre plan au bord du clip, durée inchangée."""
+    if head_s <= 0 and tail_s <= 0:
+        return ""
+    trim = [f"start={head_s:.3f}"] if head_s > 0 else []
+    if tail_s > 0:
+        trim.append(f"end={duration - tail_s:.3f}")
+    pad = []
+    if head_s > 0:
+        pad.append(f"start_duration={head_s:.3f}:start_mode=clone")
+    if tail_s > 0:
+        pad.append(f"stop_duration={tail_s:.3f}:stop_mode=clone")
+    return f",trim={':'.join(trim)},setpts=PTS-STARTPTS,tpad={':'.join(pad)}"
+
+
+def edge_fades(fade_ms: int, duration: float) -> str:
+    """Micro-fondus audio au début et à la fin du clip (évite le clic d'une coupe en plein son)."""
+    f = fade_ms / 1000.0
+    if f <= 0 or duration <= 2 * f:
+        return "anull"
+    return f"afade=t=in:st=0:d={f:.3f},afade=t=out:st={duration - f:.3f}:d={f:.3f}"
+
+
 def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str | None,
                  hdr_filter: str = "", seg_cmds: dict[int, str] | None = None,
-                 apply_ass: bool = True, out_label: str = "v") -> str:
+                 apply_ass: bool = True, out_label: str = "v", hold: str = "") -> str:
     W, H, fps = cfg.width, cfg.height, cfg.fps
     prefix = f"[0:v]{hdr_filter}[src];" if hdr_filter else ""
     vin = "[src]" if hdr_filter else "[0:v]"
@@ -248,14 +393,19 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
                  f"[fgsrc]scale={W}:-2:flags=lanczos[fg];"
                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{H // 16},setsar=1")
     ass_part = f",ass={ass_name}" if apply_ass else ""
-    return f"{prefix}{chain},fps={fps}{ass_part}[{out_label}]"
+    return f"{prefix}{chain}{hold},fps={fps}{ass_part}[{out_label}]"
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
-                work_dir: Path, models_dir: Path, offset: float = 0.0) -> CropPlan:
+                work_dir: Path, models_dir: Path, offset: float = 0.0, language: str | None = None,
+                timings: Timings | None = None, analysis: dict | None = None) -> CropPlan:
     """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus).
 
     `offset` : position dans la vidéo d'origine du début de `video` (section téléchargée seule).
+    `language` : langue de la transcription (choix de la liste des mots de remplissage).
+    `timings` : reçoit la durée de chaque étape (suivi de visage, plans, audio, rendu).
+    `analysis` : dictionnaire rempli au premier rendu (coupes, plans, suivi de visage, cadrage) et réutilisé
+    tel quel par les rendus suivants du même clip (variantes par compte) : seul l'encodage est refait.
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -264,47 +414,148 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     duration = clip.end - clip.start
     local_start = max(0.0, clip.start - offset)
 
-    if cfg.layout == "blur":
-        samples = []
+    cuts: list[float]
+    if analysis and "plan" in analysis:  # variante : mêmes coupes et même cadrage que le master
+        # bornes et cadrage du master ; l'accroche reste celle de la variante (traduite, par exemple)
+        clip = replace(analysis["clip"], hook=clip.hook, part=clip.part, parts=clip.parts)
+        local_start, duration = analysis["local_start"], analysis["duration"]
+        head_hold, tail_hold, cuts = analysis["head_hold"], analysis["tail_hold"], analysis["cuts"]
+        plan, speaker_targets = analysis["plan"], analysis["speaker_targets"]
     else:
-        model = ensure_face_model(models_dir)
-        samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
-                              src_size=(src_w, src_h))
-    plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split)
+        # Coupes précises (Lot A) : point calme, plans, réaction ; une analyse audio et une analyse des plans
+        # sur une fenêtre élargie, réutilisée ensuite par le suivi de visage
+        head_hold = tail_hold = 0.0
+        ext_cuts: list[float] | None = None
+        if cfg.cut_refine:
+            ext_a = max(0.0, local_start - 0.6)
+            ext_len = local_start + duration + cfg.reaction_max_s + 0.6 - ext_a
+            env = None
+            if info.has_audio and (cfg.quiet_cut_window_s > 0 or cfg.reaction_max_s > 0):
+                with maybe_stage(timings, "audio_analysis"):
+                    env = rms_envelope(video, ext_a, ext_len)
+            if cfg.scene_snap_s > 0 or cfg.scene_detection:
+                with maybe_stage(timings, "scene_detection"):
+                    ext_cuts = [round(ext_a + c, 3) for c in detect_scene_cuts(video, ext_a, ext_len, cfg.scene_threshold)]
+            local_words = [Word(w.start - offset, w.end - offset, w.text) for w in words
+                           if w.end - offset > ext_a - 5 and w.start - offset < ext_a + ext_len + 5]
+            b = refine_bounds(local_start, local_start + duration, local_words, env=env,
+                              scene_cuts=ext_cuts if cfg.scene_snap_s > 0 else None, pre_roll_s=cfg.pre_roll_s,
+                              post_roll_s=cfg.post_roll_s, quiet_window_s=cfg.quiet_cut_window_s,
+                              scene_snap_s=cfg.scene_snap_s, reaction_max_s=cfg.reaction_max_s,
+                              reaction_threshold_db=cfg.reaction_threshold_db)
+            if b.notes:
+                log.info("coupes de %s : %.2f→%.2f s, %.2f→%.2f s (%s)", out.name, local_start, b.start,
+                         local_start + duration, b.end, ", ".join(b.notes))
+            local_start = round(round(b.start * cfg.fps) / cfg.fps, 4)          # début et durée sur la grille des
+            duration = round(round((b.end - local_start) * cfg.fps) / cfg.fps, 4)  # images : pistes A/V alignées
+            clip = replace(clip, start=local_start + offset, end=local_start + duration + offset)
+            head_hold, tail_hold = b.head_hold, b.tail_hold
 
-    # Optionnel : suppression douce des longs silences internes (jump-cuts)
+        if cfg.layout == "blur":
+            samples = []
+        else:
+            model = ensure_face_model(models_dir)
+            with maybe_stage(timings, "face_tracking"):
+                samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
+                                      src_size=(src_w, src_h))
+        cuts = []
+        if samples and cfg.scene_detection:
+            if ext_cuts is not None:  # déjà analysés pour les coupes : on réutilise
+                cuts = [round(c - local_start, 3) for c in ext_cuts if 0.2 < c - local_start < duration - 0.2]
+            else:
+                with maybe_stage(timings, "scene_detection"):
+                    cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
+        reset_activity_at_cuts(samples, cuts)
+        speaker_targets = None
+        if cfg.diarization and samples and info.has_audio:
+            from .diarize import diarize_clip, diarized_targets
+
+            with maybe_stage(timings, "diarization"):
+                turns = diarize_clip(video, local_start, duration, cfg)
+            if turns:
+                speaker_targets = diarized_targets(samples, turns, src_w)
+        plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split, cuts=cuts,
+                         speaker_targets=speaker_targets)
+        if analysis is not None:
+            analysis.update(clip=clip, local_start=local_start, duration=duration, head_hold=head_hold,
+                            tail_hold=tail_hold, cuts=cuts, plan=plan, speaker_targets=speaker_targets)
+
+    # Optionnel : jump-cuts (trous entre les mots ou silences) et suppression des mots de remplissage
     kept: list[tuple[float, float]] = [(0.0, duration)]
-    if cfg.trim_silences and info.has_audio:
-        silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db, cfg.min_silence_s)
-        kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+    c_words = clip_words(words, clip.start, clip.end)
+    if analysis and "kept" in analysis:  # variante : mêmes coupes que le master (l'audio est le même)
+        kept, reordered = analysis["kept"], analysis["reordered"]
+    else:
+        lang = (language or "").split("-")[0].lower()
+        fillers = {normalize_word(f) for f in cfg.filler_words.get(lang, [])} if cfg.remove_fillers else set()
+        if (cfg.trim_silences or fillers) and info.has_audio:
+            min_gap = cfg.min_silence_s if cfg.trim_silences else math.inf
+            all_words = c_words
+            if cfg.jump_cut_source == "words" and c_words:
+                kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
+            elif cfg.trim_silences:
+                with maybe_stage(timings, "audio_analysis"):
+                    silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db,
+                                               cfg.min_silence_s)
+                kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+            protect = cfg.hook_seconds if cfg.jump_protect_hook and cfg.hook_overlay and clip.hook else 0.0
+            guarded = guard_jump_cuts(kept, duration, min_keep_s=cfg.jump_min_keep_s,
+                                      max_cut_ratio=cfg.jump_max_cut_ratio, protect_until=protect)
+            if guarded != kept and fillers:  # un mot de remplissage resté dans l'audio garde son sous-titre
+                removed = [(a1, b0) for (_, a1), (b0, _) in zip(guarded, guarded[1:])]
+
+                def cut_out(w: Word) -> bool:
+                    return any(a <= w.start and w.end <= b for a, b in removed)
+
+                c_words = [w for w in all_words if not (normalize_word(w.text) in fillers and cut_out(w))]
+            kept = guarded
+        # Clip en 2 morceaux (digression retirée) et cold open (la chute jouée avant le début) : la timeline
+        # finale peut revenir en arrière, les sous-titres suivent chaque morceau
+        spans = [(round(a - clip.start, 3), round(b - clip.start, 3)) for a, b in clip.segments] or [(0.0, duration)]
+        spans[0], spans[-1] = (0.0, spans[0][1]), (spans[-1][0], duration)  # pré/post-roll des coupes précises gardés
+        if len(spans) == 1:
+            spans = [(0.0, duration)]
+        cold = cold_open_span(c_words, duration, cfg.cold_open_s) if cfg.cold_open else None
+        reordered = bool(clip.segments) or cold is not None
+        if reordered:
+            kept = ordered_pieces(kept, ([cold] if cold else []) + spans)
+        if len(kept) > 1:  # bornes sur la grille des images : audio et vidéo gardent exactement la même durée
+            kept = [(round(round(a * cfg.fps) / cfg.fps, 4), round(round(b * cfg.fps) / cfg.fps, 4)) for a, b in kept]
+        if analysis is not None:
+            analysis.update(kept=kept, reordered=reordered)
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
 
-    c_words = clip_words(words, clip.start, clip.end)
     if has_jump_cuts:
-        c_words = remap_words(c_words, kept)
+        c_words = timeline_words(c_words, kept) if reordered else remap_words(c_words, kept)
 
     stem = out.stem
     ass_name, cmd_name = f"{stem}.ass", None
     seg_cmds: dict[int, str] = {}
     tmp_files: list[str] = [ass_name]
     (work_dir / ass_name).write_text(
-        build_ass(c_words, out_duration, cfg, clip.hook, center=plan.layout == "split"),
+        build_ass(c_words, out_duration, cfg, clip.hook, center=plan.layout == "split",
+                  label=series_label(clip.part, clip.parts, language)),
         encoding="utf-8",
     )
     if plan.layout == "crop" and len(plan.keyframes) > 1:
         cmd_name = f"{stem}.cmd"
         tmp_files.append(cmd_name)
-        (work_dir / cmd_name).write_text(
-            "".join(f"{t:.3f} crop@cam x {x};\n" for t, x in plan.keyframes[1:]), encoding="utf-8")
+        (work_dir / cmd_name).write_text("".join(
+            f"{t:.3f} crop@cam x {x};\n"
+            for t, x in crop_command_lines(plan.keyframes, "cam", cfg.motion, cfg.ease_s, cfg.fps, cuts)),
+            encoding="utf-8")
     elif plan.layout == "dynamic":
         for i, seg in enumerate(plan.segments):
             if seg.layout == "crop" and len(seg.keyframes) > 1:
                 cname = f"{stem}.seg{i}.cmd"
                 seg_cmds[i] = cname
                 tmp_files.append(cname)
-                (work_dir / cname).write_text(
-                    "".join(f"{t:.3f} crop@cam{i} x {x};\n" for t, x in seg.keyframes[1:]), encoding="utf-8")
+                seg_cuts = [c - seg.start for c in cuts if c > seg.start]
+                (work_dir / cname).write_text("".join(
+                    f"{t:.3f} crop@cam{i} x {x};\n"
+                    for t, x in crop_command_lines(seg.keyframes, f"cam{i}", cfg.motion, cfg.ease_s, cfg.fps,
+                                                   seg_cuts)), encoding="utf-8")
 
     encoder = detect_encoder(cfg.encoder)
     tmp_out = work_dir / f"{stem}.tmp.mp4"
@@ -314,9 +565,11 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     use_bgm = bool(bg_music_path and bg_music_path.is_file() and cfg.bg_music_volume > 0)
 
     filters: list[str] = []
+    hold = hold_filter(head_hold, tail_hold, duration)
+    jf = cfg.jump_cut_fade_ms / 1000.0
     if has_jump_cuts:
         filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
-                                    seg_cmds=seg_cmds, apply_ass=False, out_label="vpre"))
+                                    seg_cmds=seg_cmds, apply_ass=False, out_label="vpre", hold=hold))
         n = len(kept)
         v_splits = "".join(f"[jcv{i}]" for i in range(n))
         a_splits = "".join(f"[jca{i}]" for i in range(n))
@@ -325,14 +578,16 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         concat_pairs = []
         for i, (ka, kb) in enumerate(kept):
             filters.append(f"[jcv{i}]trim=start={ka:.3f}:end={kb:.3f},setpts=PTS-STARTPTS[kv{i}]")
-            filters.append(f"[jca{i}]atrim=start={ka:.3f}:end={kb:.3f},asetpts=PTS-STARTPTS[ka{i}]")
+            fades = (f",afade=t=in:d={jf:.3f},afade=t=out:st={max(0.0, kb - ka - jf):.3f}:d={jf:.3f}"
+                     if jf > 0 and kb - ka > 2 * jf else "")
+            filters.append(f"[jca{i}]atrim=start={ka:.3f}:end={kb:.3f},asetpts=PTS-STARTPTS{fades}[ka{i}]")
             concat_pairs.append(f"[kv{i}][ka{i}]")
         filters.append(f"{''.join(concat_pairs)}concat=n={n}:v=1:a=1[vcut][acut]")
         filters.append(f"[vcut]ass={ass_name}[v]")
         speech_in = "[acut]"
     else:
         filters.append(video_filter(plan, cfg, ass_name, cmd_name, hdr_filter=hdr_flt,
-                                    seg_cmds=seg_cmds, apply_ass=True, out_label="v"))
+                                    seg_cmds=seg_cmds, apply_ass=True, out_label="v", hold=hold))
         speech_in = "[0:a]"
 
     maps = ["-map", "[v]"]
@@ -349,15 +604,19 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
             if cfg.bg_music_ducking:
                 filters.append("[sp]asplit=2[sp_mix][sp_sc]")
                 filters.append("[bgm_raw][sp_sc]sidechaincompress=threshold=0.02:ratio=6:attack=80:release=400[bgm]")
-                filters.append("[sp_mix][bgm]amix=inputs=2:duration=first:normalize=0[a]")
+                filters.append("[sp_mix][bgm]amix=inputs=2:duration=first:normalize=0[araw]")
             else:
-                filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[a]")
+                filters.append("[sp][bgm_raw]amix=inputs=2:duration=first:normalize=0[araw]")
         else:
-            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[a]")
+            filters.append(f"{speech_in}loudnorm=I={cfg.loudness_lufs}:TP=-1.5:LRA=11,aresample=48000[araw]")
+        # audio coupé à la durée exacte du clip (loudnorm peut rallonger sa sortie), horodatages remis à zéro
+        filters.append(f"[araw]asetpts=PTS-STARTPTS,{edge_fades(cfg.audio_fade_ms, out_duration)},"
+                       f"atrim=duration={out_duration:.3f}[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
     elif use_bgm:
-        filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f}[a]")
+        filters.append(f"[1:a]aresample=48000,volume={cfg.bg_music_volume:.3f},"
+                       f"{edge_fades(cfg.audio_fade_ms, out_duration)}[a]")
         maps += ["-map", "[a]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
 
@@ -375,14 +634,58 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         "-movflags", "+faststart", str(tmp_out.resolve()),
     ]
     try:
-        _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
+        with maybe_stage(timings, "render"):
+            _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
         shutil.move(tmp_out, out)
     finally:
         for name in tmp_files:
             (work_dir / name).unlink(missing_ok=True)
         tmp_out.unlink(missing_ok=True)
-    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s%s)", out.name, plan.layout, out_duration,
+    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s%s%s%s)", out.name, plan.layout, out_duration,
              plan.face_ratio * 100, encoder, ", HDR->SDR" if info.is_hdr else "",
              ", sans audio" if not info.has_audio else "",
-             ", jump-cuts" if has_jump_cuts else "")
+             ", jump-cuts" if has_jump_cuts else "", f", {len(cuts)} plan(s)" if cuts else "",
+             ", diarisation" if speaker_targets else "")
     return plan
+
+
+def validate_output(path: Path, width: int, height: int, limits: dict[str, PlatformLimits],
+                    platforms: list[str] | set[str] | tuple[str, ...]) -> list[str]:
+    """Problèmes d'un MP4 rendu avant envoi (liste vide = conforme) : dimensions, H.264, AAC, 4:2:0,
+    durée et taille selon les plateformes visées. Une vidéo sans piste audio est acceptée."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,codec_name,width,height,pix_fmt:format=duration,size", "-of", "json", str(path)],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        return [f"illisible par ffprobe : {proc.stderr.strip()[:200]}"]
+    data = json.loads(proc.stdout or "{}")
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    problems: list[str] = []
+    video = next((st for st in streams if st.get("codec_type") == "video"), None)
+    if video is None:
+        problems.append("aucune piste vidéo")
+    else:
+        if video.get("codec_name") != "h264":
+            problems.append(f"codec vidéo {video.get('codec_name')} (H.264 attendu)")
+        if (video.get("width"), video.get("height")) != (width, height):
+            problems.append(f"dimensions {video.get('width')}x{video.get('height')} ({width}x{height} attendu)")
+        if video.get("pix_fmt") not in (None, "yuv420p"):
+            problems.append(f"format de pixels {video.get('pix_fmt')} (yuv420p attendu)")
+    for audio in (st for st in streams if st.get("codec_type") == "audio"):
+        if audio.get("codec_name") != "aac":
+            problems.append(f"codec audio {audio.get('codec_name')} (AAC attendu)")
+    duration = float(fmt.get("duration") or 0.0)
+    size_mb = int(fmt.get("size") or path.stat().st_size) / (1024 * 1024)
+    for name in sorted(platforms):
+        lim = limits.get(name)
+        if lim is None:
+            continue
+        if lim.max_duration_s and duration > lim.max_duration_s:
+            problems.append(f"durée {duration:.1f} s > {lim.max_duration_s:.0f} s max sur {name}")
+        if duration < lim.min_duration_s:
+            problems.append(f"durée {duration:.1f} s < {lim.min_duration_s:.0f} s min sur {name}")
+        if lim.max_size_mb and size_mb > lim.max_size_mb:
+            problems.append(f"taille {size_mb:.0f} Mo > {lim.max_size_mb:.0f} Mo max sur {name}")
+    return problems

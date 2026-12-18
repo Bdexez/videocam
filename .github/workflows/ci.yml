@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  # Toutes les PR, y compris celles empilées sur une autre branche (un lot = une PR basée sur le lot précédent)
   pull_request:
-    branches: [main]
 
 jobs:
   lint-and-test:
@@ -29,6 +29,9 @@ jobs:
 
       - name: Type-check with mypy
         run: mypy src/videocam
+
+      - name: Bout en bout (faux YouTube, TikTok, Instagram)
+        run: pytest -v tests/test_bout_en_bout.py
 
       - name: Run pytest
         run: pytest -v
