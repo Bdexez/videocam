@@ -273,9 +273,11 @@ def test_pipeline_runs_new_steps(tmp_path, monkeypatch):
 
 
 def test_bench_case_flag_no_longer_clashes_with_config():
+    import click
     from typer.testing import CliRunner
 
     from videocam.cli import app
 
-    out = CliRunner().invoke(app, ["bench", "--help"], terminal_width=200).output
+    # Sur GitHub Actions, Typer force la couleur : l'aide arrive avec des séquences ANSI qui coupent « --case »
+    out = click.unstyle(CliRunner().invoke(app, ["bench", "--help"], terminal_width=200).output)
     assert "-k" in out and "--case" in out
