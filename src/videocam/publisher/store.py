@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS clip_variants (
+    clip_id     INTEGER NOT NULL REFERENCES clips(id),
+    account     TEXT NOT NULL,
+    file        TEXT NOT NULL,          -- variante propre au compte (même clip_key que le master)
+    meta        TEXT NOT NULL,          -- filigrane, musique, crédit musical
+    created_at  REAL NOT NULL,
+    PRIMARY KEY (clip_id, account)
+);
 CREATE TABLE IF NOT EXISTS workers (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,          -- nom de la machine (PC de rendu)
@@ -236,6 +244,28 @@ class Store:
     def cancel_clip_jobs(self, clip_id: int, error: str) -> int:
         return self._exec("""UPDATE jobs SET status='cancelled', error=?, updated_at=?
                              WHERE clip_id=? AND status='queued'""", (error, time.time(), clip_id)).rowcount
+
+    def save_variant(self, clip_id: int, account: str, file: str, meta: dict) -> str | None:
+        """Enregistre la variante d'un compte ; renvoie le fichier qu'elle remplace s'il n'est plus utilisé."""
+        with self._lock:
+            old = self.conn.execute("SELECT file FROM clip_variants WHERE clip_id=? AND account=?",
+                                    (clip_id, account)).fetchone()
+            self.conn.execute("""INSERT INTO clip_variants(clip_id, account, file, meta, created_at) VALUES (?,?,?,?,?)
+                                 ON CONFLICT(clip_id, account) DO UPDATE SET file=excluded.file, meta=excluded.meta,
+                                   created_at=excluded.created_at""",
+                              (clip_id, account, file, json.dumps(meta, ensure_ascii=False), time.time()))
+            self.conn.commit()
+            if old is None or old["file"] == file:
+                return None
+            used = self.conn.execute("SELECT 1 FROM clip_variants WHERE file=?", (old["file"],)).fetchone()
+            return None if used else old["file"]
+
+    def variant_for(self, clip_id: int, account: str) -> dict | None:
+        rows = self._all("SELECT file, meta FROM clip_variants WHERE clip_id=? AND account=?", (clip_id, account))
+        return {"file": rows[0]["file"], "meta": json.loads(rows[0]["meta"])} if rows else None
+
+    def variant_files(self, clip_id: int) -> list[str]:
+        return [r["file"] for r in self._all("SELECT DISTINCT file FROM clip_variants WHERE clip_id=?", (clip_id,))]
 
     def mark_purged(self, clip_id: int) -> None:
         self._exec("UPDATE clips SET purged=1 WHERE id=?", (clip_id,))

@@ -173,6 +173,29 @@ Le tableau de bord et `videocam status` donnent pour chaque compte une prévisio
 publication, et date « à sec » si les clips reçus ne suivent pas. Une alerte part (une fois par jour) quand un
 compte sera vide dans moins d'un jour (`notifications.low_stock_days`).
 
+### Montage par compte, musique et couverture
+
+Le PC rend un master par clip. Pour les comptes qui ont un **filigrane** (ex. `@moncompte`) ou la **musique
+de fond** dans leurs réglages (tableau de bord), il rend aussi une variante, avec le même `clip_key` : le
+découpage, le suivi de visage et le cadrage du master sont réutilisés, seul l'encodage est refait. Le VPS
+publie sur chaque compte sa variante, ou le master s'il n'en a pas (compte ajouté après le rendu, par exemple).
+
+La musique vient d'une banque libre de droits sur le PC (`render.music_bank`, réglage propre à la machine) :
+un dossier avec les fichiers audio et un `bank.yaml` qui déclare pour chaque piste ses humeurs et sa licence
+(`cc0`, `cc_by` avec `attribution`, `royalty_free` ou `own`). Une piste sans licence est refusée ; le crédit
+d'une piste `cc_by` est ajouté à la légende (« Musique : … »). La piste suit l'humeur du clip choisie par l'IA.
+
+```yaml
+tracks:
+  - file: calme-01.mp3
+    moods: [inspiring, emotional]
+    license: cc0
+```
+
+La couverture est choisie sur le PC (image nette et bien exposée des premières secondes, visage en priorité)
+et transmise à TikTok (`video_cover_timestamp_ms`, mode direct ; le mode brouillon garde la couverture par
+défaut) et à Instagram (`thumb_offset`). YouTube ne permet pas de choisir la couverture d'un Short par l'API.
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

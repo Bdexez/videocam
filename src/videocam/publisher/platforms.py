@@ -292,7 +292,7 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
                 "disable_comment": account.disable_comment or bool(creator.get("comment_disabled")),
                 "disable_duet": account.disable_duet or bool(creator.get("duet_disabled")),
                 "disable_stitch": account.disable_stitch or bool(creator.get("stitch_disabled")),
-                "video_cover_timestamp_ms": 1000,
+                "video_cover_timestamp_ms": int(texts.get("cover_ms") or 1000),  # image choisie par le PC
             },
             "source_info": {"source": "FILE_UPLOAD", "video_size": size,
                             "chunk_size": chunk_size, "total_chunk_count": total_chunks},
@@ -443,9 +443,11 @@ def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store
             if total and data.get("quota_usage", 0) >= total:
                 raise AccountError(f"plafond Instagram atteint ({data['quota_usage']}/{total} sur 24 h)", 3 * 3600)
 
-        r = client.post(f"{base}/{tok['user_id']}/media", data={
-            **auth, "media_type": "REELS", "video_url": video_url, "caption": texts["caption"][:2200],
-            "share_to_feed": str(account.share_to_feed).lower()})
+        container_params = {**auth, "media_type": "REELS", "video_url": video_url,
+                            "caption": texts["caption"][:2200], "share_to_feed": str(account.share_to_feed).lower()}
+        if texts.get("cover_ms"):
+            container_params["thumb_offset"] = str(int(texts["cover_ms"]))  # image de couverture choisie par le PC
+        r = client.post(f"{base}/{tok['user_id']}/media", data=container_params)
         _ig_raise(r, "création du conteneur Instagram")
         container = r.json()["id"]
 

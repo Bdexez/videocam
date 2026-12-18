@@ -398,12 +398,14 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
                 work_dir: Path, models_dir: Path, offset: float = 0.0, language: str | None = None,
-                timings: Timings | None = None) -> CropPlan:
+                timings: Timings | None = None, analysis: dict | None = None) -> CropPlan:
     """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus).
 
     `offset` : position dans la vidéo d'origine du début de `video` (section téléchargée seule).
     `language` : langue de la transcription (choix de la liste des mots de remplissage).
     `timings` : reçoit la durée de chaque étape (suivi de visage, plans, audio, rendu).
+    `analysis` : dictionnaire rempli au premier rendu (coupes, plans, suivi de visage, cadrage) et réutilisé
+    tel quel par les rendus suivants du même clip (variantes par compte) : seul l'encodage est refait.
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -412,60 +414,69 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     duration = clip.end - clip.start
     local_start = max(0.0, clip.start - offset)
 
-    # Coupes précises (Lot A) : point calme, plans, réaction ; une analyse audio et une analyse des plans
-    # sur une fenêtre élargie, réutilisée ensuite par le suivi de visage
-    head_hold = tail_hold = 0.0
-    ext_cuts: list[float] | None = None
-    if cfg.cut_refine:
-        ext_a = max(0.0, local_start - 0.6)
-        ext_len = local_start + duration + cfg.reaction_max_s + 0.6 - ext_a
-        env = None
-        if info.has_audio and (cfg.quiet_cut_window_s > 0 or cfg.reaction_max_s > 0):
-            with maybe_stage(timings, "audio_analysis"):
-                env = rms_envelope(video, ext_a, ext_len)
-        if cfg.scene_snap_s > 0 or cfg.scene_detection:
-            with maybe_stage(timings, "scene_detection"):
-                ext_cuts = [round(ext_a + c, 3) for c in detect_scene_cuts(video, ext_a, ext_len, cfg.scene_threshold)]
-        local_words = [Word(w.start - offset, w.end - offset, w.text) for w in words
-                       if w.end - offset > ext_a - 5 and w.start - offset < ext_a + ext_len + 5]
-        b = refine_bounds(local_start, local_start + duration, local_words, env=env,
-                          scene_cuts=ext_cuts if cfg.scene_snap_s > 0 else None, pre_roll_s=cfg.pre_roll_s,
-                          post_roll_s=cfg.post_roll_s, quiet_window_s=cfg.quiet_cut_window_s,
-                          scene_snap_s=cfg.scene_snap_s, reaction_max_s=cfg.reaction_max_s,
-                          reaction_threshold_db=cfg.reaction_threshold_db)
-        if b.notes:
-            log.info("coupes de %s : %.2f→%.2f s, %.2f→%.2f s (%s)", out.name, local_start, b.start,
-                     local_start + duration, b.end, ", ".join(b.notes))
-        local_start = round(round(b.start * cfg.fps) / cfg.fps, 4)          # début et durée sur la grille des
-        duration = round(round((b.end - local_start) * cfg.fps) / cfg.fps, 4)  # images : pistes A/V alignées
-        clip = replace(clip, start=local_start + offset, end=local_start + duration + offset)
-        head_hold, tail_hold = b.head_hold, b.tail_hold
-
-    if cfg.layout == "blur":
-        samples = []
+    cuts: list[float]
+    if analysis and "plan" in analysis:  # variante : mêmes coupes et même cadrage que le master
+        clip, local_start, duration = analysis["clip"], analysis["local_start"], analysis["duration"]
+        head_hold, tail_hold, cuts = analysis["head_hold"], analysis["tail_hold"], analysis["cuts"]
+        plan, speaker_targets = analysis["plan"], analysis["speaker_targets"]
     else:
-        model = ensure_face_model(models_dir)
-        with maybe_stage(timings, "face_tracking"):
-            samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
-                                  src_size=(src_w, src_h))
-    cuts: list[float] = []
-    if samples and cfg.scene_detection:
-        if ext_cuts is not None:  # déjà analysés pour les coupes : on réutilise
-            cuts = [round(c - local_start, 3) for c in ext_cuts if 0.2 < c - local_start < duration - 0.2]
-        else:
-            with maybe_stage(timings, "scene_detection"):
-                cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
-    reset_activity_at_cuts(samples, cuts)
-    speaker_targets = None
-    if cfg.diarization and samples and info.has_audio:
-        from .diarize import diarize_clip, diarized_targets
+        # Coupes précises (Lot A) : point calme, plans, réaction ; une analyse audio et une analyse des plans
+        # sur une fenêtre élargie, réutilisée ensuite par le suivi de visage
+        head_hold = tail_hold = 0.0
+        ext_cuts: list[float] | None = None
+        if cfg.cut_refine:
+            ext_a = max(0.0, local_start - 0.6)
+            ext_len = local_start + duration + cfg.reaction_max_s + 0.6 - ext_a
+            env = None
+            if info.has_audio and (cfg.quiet_cut_window_s > 0 or cfg.reaction_max_s > 0):
+                with maybe_stage(timings, "audio_analysis"):
+                    env = rms_envelope(video, ext_a, ext_len)
+            if cfg.scene_snap_s > 0 or cfg.scene_detection:
+                with maybe_stage(timings, "scene_detection"):
+                    ext_cuts = [round(ext_a + c, 3) for c in detect_scene_cuts(video, ext_a, ext_len, cfg.scene_threshold)]
+            local_words = [Word(w.start - offset, w.end - offset, w.text) for w in words
+                           if w.end - offset > ext_a - 5 and w.start - offset < ext_a + ext_len + 5]
+            b = refine_bounds(local_start, local_start + duration, local_words, env=env,
+                              scene_cuts=ext_cuts if cfg.scene_snap_s > 0 else None, pre_roll_s=cfg.pre_roll_s,
+                              post_roll_s=cfg.post_roll_s, quiet_window_s=cfg.quiet_cut_window_s,
+                              scene_snap_s=cfg.scene_snap_s, reaction_max_s=cfg.reaction_max_s,
+                              reaction_threshold_db=cfg.reaction_threshold_db)
+            if b.notes:
+                log.info("coupes de %s : %.2f→%.2f s, %.2f→%.2f s (%s)", out.name, local_start, b.start,
+                         local_start + duration, b.end, ", ".join(b.notes))
+            local_start = round(round(b.start * cfg.fps) / cfg.fps, 4)          # début et durée sur la grille des
+            duration = round(round((b.end - local_start) * cfg.fps) / cfg.fps, 4)  # images : pistes A/V alignées
+            clip = replace(clip, start=local_start + offset, end=local_start + duration + offset)
+            head_hold, tail_hold = b.head_hold, b.tail_hold
 
-        with maybe_stage(timings, "diarization"):
-            turns = diarize_clip(video, local_start, duration, cfg)
-        if turns:
-            speaker_targets = diarized_targets(samples, turns, src_w)
-    plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split, cuts=cuts,
-                     speaker_targets=speaker_targets)
+        if cfg.layout == "blur":
+            samples = []
+        else:
+            model = ensure_face_model(models_dir)
+            with maybe_stage(timings, "face_tracking"):
+                samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
+                                      src_size=(src_w, src_h))
+        cuts = []
+        if samples and cfg.scene_detection:
+            if ext_cuts is not None:  # déjà analysés pour les coupes : on réutilise
+                cuts = [round(c - local_start, 3) for c in ext_cuts if 0.2 < c - local_start < duration - 0.2]
+            else:
+                with maybe_stage(timings, "scene_detection"):
+                    cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
+        reset_activity_at_cuts(samples, cuts)
+        speaker_targets = None
+        if cfg.diarization and samples and info.has_audio:
+            from .diarize import diarize_clip, diarized_targets
+
+            with maybe_stage(timings, "diarization"):
+                turns = diarize_clip(video, local_start, duration, cfg)
+            if turns:
+                speaker_targets = diarized_targets(samples, turns, src_w)
+        plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split, cuts=cuts,
+                         speaker_targets=speaker_targets)
+        if analysis is not None:
+            analysis.update(clip=clip, local_start=local_start, duration=duration, head_hold=head_hold,
+                            tail_hold=tail_hold, cuts=cuts, plan=plan, speaker_targets=speaker_targets)
 
     # Optionnel : jump-cuts (trous entre les mots ou silences) et suppression des mots de remplissage
     kept: list[tuple[float, float]] = [(0.0, duration)]

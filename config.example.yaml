@@ -110,6 +110,8 @@ render:
   # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix
   # bg_music_volume: 0.12
   # bg_music_ducking: true
+  # music_bank: ./assets/musique  # banque libre de droits (bank.yaml : file, moods, license obligatoire) pour
+  #                                # les comptes qui demandent une musique (réglage « Musique de fond » du compte)
   subtitles:
     preset: default               # default | hormozi | clean | box | neon
     font: Montserrat

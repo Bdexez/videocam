@@ -54,6 +54,16 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_video ON llm_usage(video_id);
 
+CREATE TABLE IF NOT EXISTS clip_variants (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    clip_id     INTEGER NOT NULL REFERENCES clips(id),
+    accounts    TEXT NOT NULL,          -- JSON : comptes du VPS qui publieront cette variante
+    path        TEXT NOT NULL,
+    meta        TEXT NOT NULL,          -- JSON : réglages de la passe (filigrane, musique, crédit)
+    shipped     INTEGER NOT NULL DEFAULT 0,
+    ship_error  TEXT,
+    created_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS source_state (
     key         TEXT PRIMARY KEY,       -- ex. search:<requête>, quota du jour
     value       TEXT NOT NULL,
@@ -151,6 +161,28 @@ class WorkerDB:
             if cur.lastrowid is None:
                 raise sqlite3.DatabaseError("Identifiant du clip introuvable après insertion")
             return cur.lastrowid
+
+    def add_variant(self, clip_id: int, accounts: list[str], path: Path, meta: dict) -> int:
+        with self._lock:
+            self.conn.execute("DELETE FROM clip_variants WHERE clip_id=? AND path=? AND shipped=0", (clip_id, str(path)))
+            cur = self.conn.execute(
+                "INSERT INTO clip_variants(clip_id, accounts, path, meta, created_at) VALUES (?,?,?,?,?)",
+                (clip_id, json.dumps(accounts), str(path), json.dumps(meta, ensure_ascii=False), time.time()))
+            self.conn.commit()
+            assert cur.lastrowid is not None
+            return cur.lastrowid
+
+    def unshipped_variants(self) -> list[sqlite3.Row]:
+        """Variantes à envoyer dont le master est déjà sur le VPS."""
+        with self._lock:
+            return self.conn.execute(
+                """SELECT v.*, c.meta AS clip_meta FROM clip_variants v JOIN clips c ON c.id=v.clip_id
+                   WHERE v.shipped=0 AND c.shipped=1 AND c.ship_error IS NULL ORDER BY v.id""").fetchall()
+
+    def mark_variant_shipped(self, variant_id: int, error: str | None = None) -> None:
+        with self._lock:
+            self.conn.execute("UPDATE clip_variants SET shipped=1, ship_error=? WHERE id=?", (error, variant_id))
+            self.conn.commit()
 
     def unshipped_clips(self) -> list[sqlite3.Row]:
         with self._lock:

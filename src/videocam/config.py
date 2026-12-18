@@ -407,6 +407,8 @@ class RenderConfig(BaseModel):
     watermark_position: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_right"
     # Piste musicale de fond optionnelle avec ducking automatique sous la voix
     bg_music: str | None = None
+    # Banque de musiques libres de droits (dossier avec bank.yaml) pour les comptes qui demandent une musique
+    music_bank: str | None = None
     bg_music_volume: float = Field(default=0.12, ge=0.0, le=1.0)
     bg_music_ducking: bool = True
 
@@ -470,7 +472,8 @@ class WorkerConfig(BaseModel):
 # Réglages propres à la machine : la config centrale du VPS ne les remplace jamais (chemins, GPU, VPS).
 WORKER_LOCAL_KEYS: tuple[str, ...] = (
     "workdir", "sources.local_dirs", "ingest.cookies_file", "transcribe.device", "transcribe.compute_type",
-    "transcribe.align_device", "render.encoder", "render.bg_music", "shipper.vps_url", "shipper.token_env",
+    "transcribe.align_device", "render.encoder", "render.bg_music", "render.music_bank", "shipper.vps_url",
+    "shipper.token_env",
     "shipper.remote_config", "shipper.heartbeat_minutes",
 )
 
@@ -558,6 +561,9 @@ class AccountConfig(PlatformSchedule):
     require_approval: bool | None = None  # None = réglage global du publisher
     credit_source: bool | None = None     # None = réglage global
     caption_suffix: str = ""              # ajouté aux légendes (hashtags fixes, appel à l'action...)
+    # Passe de montage propre au compte : le PC rend une variante du master (même clip_key) avec ces réglages
+    watermark: str = ""                   # texte incrusté, ex. « @moncompte » (vide = celui du master)
+    music: bool = False                   # musique de fond de la banque du PC, choisie selon l'humeur du clip
     # YouTube
     privacy: Literal["public", "unlisted", "private"] = "public"
     category_id: str = "24"               # Entertainment

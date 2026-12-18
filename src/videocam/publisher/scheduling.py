@@ -124,6 +124,12 @@ def _credit(meta: dict, enabled: bool) -> str:
     return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}" + (" (licence CC BY)" if cc else "")
 
 
+def _music_credit(meta: dict) -> str:
+    """Crédit de la musique de fond d'une variante (licence CC BY : obligatoire)."""
+    credit = ((meta.get("variant") or {}).get("music_credit") or "").strip()
+    return f"Musique : {credit}" if credit else ""
+
+
 def _platform_text(meta: dict, key: str) -> str:
     """Texte généré pour une plateforme (clips récents), vide pour les clips reçus avant cette option."""
     return str((meta.get("texts") or {}).get(key) or "").strip()
@@ -133,7 +139,7 @@ def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = 
     title = (_platform_text(meta, "youtube_title") or meta["title"]).replace("<", "").replace(">", "").strip()
     if add_shorts_tag and len(title) <= 91:
         title += " #Shorts"
-    parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
+    parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
     description = "\n\n".join(p for p in parts if p).replace("<", "").replace(">", "")[:4900]
     tags = [h for h in meta.get("hashtags", [])][:10]
     return title[:100], description, tags
@@ -143,7 +149,7 @@ def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = 
     """Légende TikTok / Instagram : texte généré pour la plateforme s'il existe, sinon titre + description."""
     generated = _platform_text(meta, f"{platform}_caption") if platform else ""
     head = [generated] if generated else [meta["title"], meta.get("description", "")]
-    parts = [*head, _hashtags(meta), suffix, _credit(meta, credit)]
+    parts = [*head, _hashtags(meta), suffix, _credit(meta, credit), _music_credit(meta)]
     return "\n\n".join(p for p in parts if p)[:max_len]
 
 

@@ -28,14 +28,17 @@ from .config import (
     merge_central_config,
     strip_local_keys,
 )
+from .cover import choose_cover_ms
 from .db import WorkerDB
 from .hallucinations import clean_transcript
 from .highlights import LLMUsage, select_highlights, sentence_lines
 from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
+from .music import MusicBank
 from .render import render_clip, validate_output
 from .shipper import Shipper
 from .sources import (
+    account_accepts,
     needy_accounts,
     niche_check_enabled,
     niche_fits,
@@ -86,6 +89,8 @@ class Pipeline:
         self._backlogged = False
         self._status: dict | None = None          # dernier /api/status du VPS (rafraîchi toutes les 5 min)
         self._warned: set[str] = set()
+        self._bank: MusicBank | None = None
+        self._bank_path: str | None = None
         # config telle qu'écrite dans le config.yaml local : base de la fusion avec la config centrale
         self._local = cfg.model_dump(mode="json", exclude_unset=True)
         self.config_version: str | None = None    # version de la config centrale appliquée
@@ -276,6 +281,70 @@ class Pipeline:
                  size_mb / elapsed)
         return parts
 
+    # ------------------------------------------------------------------ passe de montage par compte
+
+    def music_bank(self) -> MusicBank | None:
+        path = self.cfg.render.music_bank
+        if not path:
+            return None
+        if self._bank_path != path:
+            try:
+                self._bank = MusicBank.load(path)
+            except Exception as exc:
+                log.error("banque de musique inutilisable (%s) : variantes sans musique", exc)
+                self._bank = None
+            self._bank_path = path
+        return self._bank
+
+    def variant_profiles(self, meta: dict) -> list[tuple[dict, list[str]]]:
+        """Variantes à rendre pour ce clip : une par combinaison (filigrane, musique) demandée par les comptes
+        du VPS qui peuvent le recevoir. Rien si le VPS ne répond pas : le master sert alors partout."""
+        status = self._refresh_status() if self.shipper else None
+        if not status:
+            return []
+        bank = self.music_bank()
+        groups: dict[tuple[str, str], tuple[dict, list[str]]] = {}
+        for a in status.get("accounts", []):
+            edit = a.get("edit") or {}
+            watermark, music = str(edit.get("watermark") or "").strip(), bool(edit.get("music")) and bank is not None
+            if not a.get("enabled") or not (watermark or music) or not account_accepts(a, meta):
+                continue
+            track = bank.pick(meta.get("mood"), f"{meta.get('clip_key')}:{a['name']}") if music and bank else None
+            key = (watermark, track.file if track else "")
+            if key not in groups:
+                groups[key] = ({"watermark": watermark or None, "music": track.file if track else None,
+                                "music_path": str(bank.path(track)) if track and bank else None,
+                                "music_credit": MusicBank.credit(track) if track else ""}, [])
+            groups[key][1].append(a["name"])
+        return list(groups.values())
+
+    def _render_variants(self, meta: dict, clip: Clip, part: MediaPart, words: list, language: str | None,
+                         master: Path, clip_id: int, analysis: dict) -> int:
+        rendered = 0
+        for j, (profile, names) in enumerate(self.variant_profiles(meta)):
+            updates: dict = {}
+            if profile["watermark"]:
+                updates["watermark_text"] = profile["watermark"]
+            if profile["music_path"]:
+                updates["bg_music"] = profile["music_path"]
+            out = master.with_name(f"{master.stem}.v{j + 1}.mp4")
+            try:
+                render_clip(part.path, clip, words, out, self.cfg.render.model_copy(update=updates),
+                            work_dir=self.root / "work", models_dir=self.root / "models", offset=part.offset,
+                            language=language, analysis=analysis)
+                problems = self.output_problems(out, names)
+                if problems:
+                    raise RuntimeError("MP4 non conforme : " + " ; ".join(problems))
+            except Exception as exc:
+                log.error("variante %s de %s impossible (%s) : ces comptes recevront le master", names, master.name,
+                          exc)
+                out.unlink(missing_ok=True)
+                continue
+            self.db.add_variant(clip_id, names, out, {k: v for k, v in profile.items() if k != "music_path"})
+            rendered += 1
+            log.info("variante %s rendue pour %s", out.name, ", ".join(names))
+        return rendered
+
     def output_problems(self, path: Path, accounts: list[str]) -> list[str]:
         """Contrôle ffprobe d'un MP4 avant envoi (vide si conforme ou contrôle désactivé)."""
         sh = self.cfg.shipper
@@ -296,18 +365,23 @@ class Pipeline:
             part = next((p for p in parts if p.covers(clip.start, clip.end)), parts[0])
             out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
             clip_timings = Timings()
+            analysis: dict = {}
             plan = render_clip(part.path, clip, words, out, cfg.render, work_dir=self.root / "work",
                                models_dir=self.root / "models", offset=part.offset, language=transcript.language,
-                               timings=clip_timings)
+                               timings=clip_timings, analysis=analysis)
             problems = self.output_problems(out, accounts)
             if problems:
                 rejected = self.root / "clips" / "rejected" / out.name
                 rejected.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(out, rejected)
                 raise RuntimeError(f"MP4 non conforme ({rejected}) : {' ; '.join(problems)}")
-            clip_id = self.db.add_clip(meta.id, clip.start, clip.end, out,
-                                       clip_meta(meta, clip, transcript, accounts, plan.layout, rights,
-                                                 niche))
+            cmeta = clip_meta(meta, clip, transcript, accounts, plan.layout, rights, niche)
+            with clip_timings.stage("cover"):
+                cmeta["cover_ms"] = choose_cover_ms(out, float(analysis.get("duration") or clip.duration),
+                                                    self.root / "models")
+            clip_id = self.db.add_clip(meta.id, clip.start, clip.end, out, cmeta)
+            with clip_timings.stage("variants"):
+                self._render_variants(cmeta, clip, part, words, transcript.language, out, clip_id, analysis)
             self.db.record_timings(meta.id, clip_timings.stages, clip_id=clip_id)
             return out
 
@@ -532,6 +606,26 @@ class Pipeline:
                 break
             self.db.mark_shipped(row["id"])
             sent += 1
+            if not self.cfg.ingest.keep_media:
+                path.unlink(missing_ok=True)
+        for row in self.db.unshipped_variants():
+            path = Path(row["path"])
+            if not path.exists():
+                self.db.mark_variant_shipped(row["id"], error="fichier introuvable")
+                continue
+            try:
+                self.shipper.send_variant(path, json.loads(row["clip_meta"]).get("clip_key"),
+                                          json.loads(row["accounts"]), json.loads(row["meta"]))
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                if 400 <= code < 500 and code not in (401, 403, 408, 409, 429):
+                    self.db.mark_variant_shipped(row["id"], error=f"refusée par le VPS ({code})")
+                    continue
+                break
+            except Exception:
+                log.exception("envoi de la variante %s impossible, nouvel essai au prochain tour", path.name)
+                break
+            self.db.mark_variant_shipped(row["id"])
             if not self.cfg.ingest.keep_media:
                 path.unlink(missing_ok=True)
         return sent

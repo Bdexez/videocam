@@ -53,6 +53,17 @@ class Shipper:
         r.raise_for_status()
         return r.json()
 
+    def send_variant(self, path: Path, clip_key: str, accounts: list[str], meta: dict) -> dict:
+        """Variante d'un clip déjà envoyé (même clip_key), propre à un ou plusieurs comptes."""
+        with path.open("rb") as f:
+            r = self.client.post(
+                "/api/clips/variant",
+                data={"meta": json.dumps({"clip_key": clip_key, "accounts": accounts, **meta}, ensure_ascii=False)},
+                files={"file": (path.name, f, "video/mp4")},
+            )
+        r.raise_for_status()
+        return r.json()
+
     def status(self) -> dict:
         r = self.client.get("/api/status", timeout=15)
         r.raise_for_status()

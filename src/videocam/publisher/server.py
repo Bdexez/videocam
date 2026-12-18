@@ -467,9 +467,12 @@ class Publisher:
 
     def library_usage(self) -> dict:
         clips = self.store.library_clips()
-        size = sum(self._file_size(c["file"]) for c in clips)
+        size = sum(self._clip_size(c) for c in clips)
         return {"clips": len(clips), "bytes": size, "max_bytes": int(self.cfg.library.max_gb * 1024 ** 3),
                 "retention_days": self.cfg.library.retention_days}
+
+    def _clip_size(self, clip: dict) -> int:
+        return sum(self._file_size(n) for n in [clip["file"], *self.store.variant_files(clip["id"])])
 
     def _file_size(self, name: str) -> int:
         try:
@@ -520,18 +523,43 @@ class Publisher:
         sig = _media_signature(file_name, exp)
         return f"{self.cfg.public_base_url.rstrip('/')}/media/{file_name}?exp={exp}&sig={sig}"
 
-    def publish(self, account: AccountConfig, job) -> dict:
+    def media_for(self, account: AccountConfig, job) -> tuple[str, dict]:
+        """Fichier à publier sur ce compte (sa variante si le PC en a rendu une, sinon le master) et méta
+        complétée par les réglages de la variante (crédit musical)."""
         meta = json.loads(job["meta"])
+        variant = self.store.variant_for(job["clip_id"], account.name) if "clip_id" in job.keys() else None
+        if variant and (self.media_dir / variant["file"]).exists():
+            return variant["file"], meta | {"variant": variant["meta"]}
+        return job["file"], meta
+
+    def publish(self, account: AccountConfig, job) -> dict:
+        file_name, meta = self.media_for(account, job)
         texts = account_texts(account, meta, self.cfg.credit_source)
-        path = self.media_dir / job["file"]
+        texts["cover_ms"] = meta.get("cover_ms")
+        path = self.media_dir / file_name
         if account.platform == "youtube":
             return platforms.publish_youtube(path, texts, account, self.store)
         if account.platform == "tiktok":
             return platforms.publish_tiktok(path, texts, account, self.store, float(meta.get("duration") or 0))
         if account.platform == "instagram":
-            url = self.sign_media_url(job["file"])
+            url = self.sign_media_url(file_name)
             return platforms.publish_instagram(url, texts, account, self.store)
         raise PermanentError(f"plateforme inconnue : {account.platform}")
+
+    def add_variant(self, file_name: str, data: dict) -> dict:
+        clip = self.store.clip_by_key(str(data.get("clip_key") or ""))
+        if clip is None:
+            raise HTTPException(404, "clip inconnu : le master doit être envoyé avant ses variantes")
+        accounts = [a for a in data.get("accounts") or [] if isinstance(a, str)]
+        if not accounts:
+            raise HTTPException(400, "meta.accounts manquant")
+        meta = {k: data.get(k) for k in ("watermark", "music", "music_credit") if data.get(k)}
+        for account in accounts:
+            replaced = self.store.save_variant(clip["id"], account, file_name, meta)
+            if replaced:
+                (self.media_dir / replaced).unlink(missing_ok=True)
+        log.info("variante reçue pour le clip %d (%s)", clip["id"], ", ".join(accounts))
+        return {"ok": True, "clip_id": clip["id"], "accounts": accounts, "file": file_name}
 
     def smoke_upload(self, account: AccountConfig, file_name: str, privacy: str = "private",
                      publish_instagram: bool = False) -> dict:
@@ -821,7 +849,8 @@ class Publisher:
         def drop(clip: dict, reason: str) -> None:
             if clip["queued"]:
                 self.store.cancel_clip_jobs(clip["id"], reason)
-            (self.media_dir / clip["file"]).unlink(missing_ok=True)
+            for name in [clip["file"], *self.store.variant_files(clip["id"])]:
+                (self.media_dir / name).unlink(missing_ok=True)
             self.store.mark_purged(clip["id"])
             purged.append(clip["id"])
 
@@ -832,7 +861,7 @@ class Publisher:
                 drop(clip, "conservation dépassée")
             else:
                 keep.append(clip)
-        sizes = {c["id"]: self._file_size(c["file"]) for c in keep}
+        sizes = {c["id"]: self._clip_size(c) for c in keep}
         total, cap = sum(sizes.values()), lib.max_gb * 1024 ** 3
         if total > cap:
             order = sorted((c for c in keep if not (c["running"] or c["reviewing"])),
@@ -932,6 +961,7 @@ class Publisher:
                     now),
                 "configured": bool(rows.get(a.name, {}).get("configured", 1)),
                 "niche": a.niche, "languages": a.languages,
+                "edit": {"watermark": a.watermark, "music": a.music},
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -1063,6 +1093,21 @@ async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
     name = await _save_upload(file, pub)
     try:
         return pub.enqueue(name, data)
+    except BaseException:
+        (pub.media_dir / name).unlink(missing_ok=True)
+        raise
+
+
+@app.post("/api/clips/variant", dependencies=[Depends(check_worker)])
+async def receive_variant(file: UploadFile = File(...), meta: str = Form(...),
+                          pub: Publisher = Depends(get_publisher)) -> dict:
+    try:
+        data = json.loads(meta)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"meta n'est pas du JSON : {exc}") from exc
+    name = await _save_upload(file, pub)
+    try:
+        return pub.add_variant(name, data)
     except BaseException:
         (pub.media_dir / name).unlink(missing_ok=True)
         raise
@@ -1635,6 +1680,8 @@ SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglage
     ("slots", "Créneaux HH:MM (vide = répartis dans la plage)", "list"), ("window", "Plage horaire", "list"),
     ("max_per_day", "Publications max par jour", "int"), ("require_approval", "Validation avant publication", "bool"),
     ("caption_suffix", "Ajout aux légendes", "str"),
+    ("watermark", "Filigrane propre au compte (ex. @moncompte ; le PC rend une variante)", "str"),
+    ("music", "Musique de fond (banque du PC, selon l'humeur du clip)", "bool"),
 ]
 PLATFORM_FIELDS = {
     "youtube": [("privacy", "Confidentialité (public, unlisted, private)", "str")],

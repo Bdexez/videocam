@@ -63,6 +63,18 @@ def source_needed(src: SourceOptions, needy: list[dict], targets: list[str]) -> 
     return False
 
 
+def account_accepts(account: dict, meta: dict) -> bool:
+    """Même règle que le VPS : cible demandée par le PC (comptes ou plateformes), langue, niche."""
+    wanted = meta.get("accounts") or meta.get("platforms") or []
+    if wanted and account.get("name") not in wanted and account.get("platform") not in wanted:
+        return False
+    lang = (meta.get("language") or "").lower()
+    langs = {x.lower() for x in (account.get("languages") or [])}
+    if langs and lang and lang not in langs:
+        return False
+    return niche_matches(account.get("niche"), meta.get("niche"))
+
+
 def niche_check_enabled(src: SourceOptions) -> bool:
     if src.niche_check is not None:
         return src.niche_check and bool(src.niche)
