@@ -74,6 +74,31 @@ def upgrade(role: str = typer.Option("worker", help="worker (PC) ou publisher"),
                    + (", service redémarré." if res["restarted"] else ". Redémarre le service pour en profiter."))
 
 
+@app.command("fake-platforms")
+def fake_platforms(port: int = typer.Option(9100, help="port local des faux serveurs"),
+                   tiktok_audited: bool = typer.Option(False, help="simuler une app TikTok auditée"),
+                   youtube_verified: bool = typer.Option(True, help="simuler un projet YouTube vérifié")) -> None:
+    """Faux YouTube, TikTok et Instagram pour essayer tout le parcours sans compte réel.
+
+    Lance ensuite le publisher avec VIDEOCAM_FAKE_PLATFORMS=http://127.0.0.1:<port> (et des identifiants d'app
+    quelconques dans le .env) : connexion des comptes, publication et statistiques passent par ces faux serveurs."""
+    import time as _time
+
+    from .fakes import FakePlatforms
+
+    fake = FakePlatforms(port=port, tiktok_audited=tiktok_audited, youtube_verified=youtube_verified).start()
+    typer.echo(f"Faux serveurs sur {fake.url} ; publisher : VIDEOCAM_FAKE_PLATFORMS={fake.url} (Ctrl+C pour arrêter)")
+    shown = 0
+    try:
+        while True:
+            _time.sleep(5)
+            for item in fake.published[shown:]:
+                typer.echo(f"• publié sur {item['platform']} : {item.get('title')!r} ({item.get('privacy') or ''})")
+            shown = len(fake.published)
+    except KeyboardInterrupt:
+        fake.stop()
+
+
 @app.command("restore-backup")
 def restore_backup_cmd(backup: Path = typer.Argument(..., help="fichier publisher-AAAAMMJJ-HHMMSS.db.enc"),
                        out: Path = typer.Argument(Path("publisher-restaure.db"), help="base déchiffrée à écrire"),

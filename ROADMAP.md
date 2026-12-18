@@ -103,4 +103,4 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 7b : `videocam upgrade` (retour arrière), workflow de déploiement du VPS (manuel ou release, tests puis update-vps.sh avec retour arrière), install-worker.sh, image Docker CUDA et mode CPU
 - [x] Lot 8a : quota YouTube partagé par le projet Google (envois comptés, partage équitable, blocage commun), démarches détectées automatiquement (audits TikTok, YouTube, Meta, extension de quota)
 - [x] Lot 8b : créneaux appris à partir des vues (avec exploration), validation en un geste depuis Telegram (boutons signés, webhook à jeton secret)
-- [ ] Lot 9 : faux serveurs et test de bout en bout
+- [x] Lot 9 : faux serveurs YouTube, TikTok, Instagram (`videocam fake-platforms`, VIDEOCAM_FAKE_PLATFORMS) et test de bout en bout en CI (compte ajouté → OAuth → bibliothèque → publication au premier créneau) ; envoi YouTube réécrit en protocole « resumable » direct (reprise après coupure)

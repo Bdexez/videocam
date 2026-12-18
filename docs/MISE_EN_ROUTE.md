@@ -3,6 +3,22 @@
 Ce qu'il te faut et que le code ne peut pas créer à ta place : un serveur HTTPS, une app développeur par
 plateforme, une clé API Anthropic. Compte environ une heure, hors délais de validation des plateformes.
 
+## 0. Essayer sans aucun compte (optionnel)
+
+Avant de créer les apps, tout le parcours peut tourner sur ta machine avec de faux YouTube, TikTok et
+Instagram : connexion des comptes depuis le tableau de bord (écran d'autorisation simulé), redistribution,
+publication au créneau, statistiques.
+
+```bash
+videocam fake-platforms --port 9100            # dans un terminal
+VIDEOCAM_FAKE_PLATFORMS=http://127.0.0.1:9100 YOUTUBE_CLIENT_ID=x YOUTUBE_CLIENT_SECRET=x \
+  TIKTOK_CLIENT_KEY=x TIKTOK_CLIENT_SECRET=x INSTAGRAM_APP_ID=x INSTAGRAM_APP_SECRET=x \
+  videocam publisher                           # dans un autre (public_base_url: http://127.0.0.1:8080)
+```
+
+Le même scénario tourne à chaque CI (`tests/test_bout_en_bout.py`) : nouveau compte → bibliothèque → publication
+au premier créneau, pour les trois plateformes.
+
 ## 1. Le serveur (VPS) et le domaine
 
 TikTok et Instagram exigent une adresse HTTPS publique : pour la connexion des comptes (redirect OAuth) et,

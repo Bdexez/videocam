@@ -1360,6 +1360,10 @@ async def lifespan(_: FastAPI):
     global publisher
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_publisher_config(os.environ.get("VIDEOCAM_PUBLISHER_CONFIG", "publisher.yaml"))
+    fake = os.environ.get("VIDEOCAM_FAKE_PLATFORMS")
+    if fake:  # démonstration ou test : toutes les plateformes pointent vers les faux serveurs
+        platforms.use_base_url(fake)
+        log.warning("MODE DÉMONSTRATION : YouTube, TikTok et Instagram sont simulés par %s", fake)
     publisher = Publisher(cfg)
     worker = threading.Thread(target=publisher.loop, name="publisher", daemon=True)
     worker.start()

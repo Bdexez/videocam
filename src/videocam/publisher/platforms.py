@@ -72,6 +72,9 @@ YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 YOUTUBE_AUTH_SCOPES = [*YOUTUBE_SCOPES, "https://www.googleapis.com/auth/youtube.readonly"]
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+YOUTUBE_UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3/videos"
+YOUTUBE_CHANNELS_API = "https://www.googleapis.com/youtube/v3/channels"
+YOUTUBE_CHUNK = 8 * 1024 * 1024          # envoi par morceaux : multiple de 256 Ko (protocole « resumable »)
 
 
 def youtube_authorize_url(redirect_uri: str, state: str) -> str:
@@ -110,49 +113,83 @@ def _youtube_error_reason(exc) -> str:
         return ""
 
 
-def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Store) -> dict:
-    from google.auth.exceptions import RefreshError
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-    from googleapiclient.errors import HttpError
-    from googleapiclient.http import MediaFileUpload
+def _youtube_raise(r: httpx.Response, what: str) -> None:
+    """Classe une erreur de l'API YouTube : compte en pause (quota, jeton, débit), refus définitif ou passager."""
+    if r.status_code < 400:
+        return
+    try:
+        err = r.json().get("error", {})
+        reason = (err.get("errors") or [{}])[0].get("reason", "")
+        message = err.get("message") or ""
+    except ValueError:
+        reason, message = "", r.text[:300]
+    status = r.status_code
+    if reason in {"quotaExceeded", "dailyLimitExceeded"}:
+        raise AccountError(f"quota YouTube épuisé ({reason})", _until_pacific_midnight())
+    if reason == "uploadLimitExceeded":
+        raise AccountError("limite d'uploads YouTube atteinte pour la chaîne", 12 * 3600)
+    if reason in {"rateLimitExceeded", "userRateLimitExceeded"} or status == 429:
+        raise AccountError(f"YouTube limite le débit ({reason})", 1800)
+    if status == 401 or reason in {"authError", "youtubeSignupRequired", "forbidden"}:
+        raise AccountError(f"compte YouTube non autorisé ({reason or status})", 6 * 3600, reconnect=True)
+    if status >= 500 or status == 404:  # 404 : session d'envoi expirée, on recommencera
+        raise RuntimeError(f"{what} : YouTube {status} {reason}".strip())
+    raise PermanentError(f"YouTube a refusé l'upload ({reason}) : {message}")
 
-    creds = Credentials(
-        token=None,
-        refresh_token=_youtube_refresh_token(account, store),
-        client_id=require_env("YOUTUBE_CLIENT_ID"),
-        client_secret=require_env("YOUTUBE_CLIENT_SECRET"),
-        token_uri=GOOGLE_TOKEN,
-        scopes=YOUTUBE_SCOPES,
-    )
+
+def _next_offset(r: httpx.Response) -> int:
+    rng = r.headers.get("Range")
+    return int(rng.rsplit("-", 1)[1]) + 1 if rng else 0
+
+
+def _youtube_send(client: httpx.Client, session: str, path: Path, size: int, headers: dict,
+                  retries: int = 5) -> dict:
+    """Envoie le fichier par morceaux ; après une coupure, demande où reprendre (Content-Range: bytes */N)."""
+    offset, failures = 0, 0
+    with path.open("rb") as f:
+        while True:
+            f.seek(offset)
+            chunk = f.read(YOUTUBE_CHUNK)
+            try:
+                r = client.put(session, content=chunk, headers={
+                    **headers, "Content-Type": "video/mp4",
+                    "Content-Range": f"bytes {offset}-{offset + len(chunk) - 1}/{size}"})
+            except httpx.TransportError:
+                r = None
+            if r is not None and r.status_code in (200, 201):
+                return r.json()
+            if r is not None and r.status_code == 308:
+                offset, failures = _next_offset(r), 0
+                continue
+            if r is not None and r.status_code < 500:
+                _youtube_raise(r, "envoi YouTube")
+            failures += 1
+            if failures > retries:
+                raise RuntimeError("envoi YouTube interrompu après plusieurs essais")
+            time.sleep(min(30, 2 ** failures))
+            q = client.put(session, content=b"", headers={**headers, "Content-Range": f"bytes */{size}"})
+            if q.status_code in (200, 201):
+                return q.json()
+            if q.status_code != 308:
+                _youtube_raise(q, "reprise de l'envoi YouTube")
+            offset = _next_offset(q)
+
+
+def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Store) -> dict:
+    """Envoi par le protocole « resumable » de l'API YouTube Data (videos.insert)."""
+    headers = {"Authorization": f"Bearer {_youtube_access_token(account, store)}"}
     body = {
         "snippet": {"title": texts["title"], "description": texts["description"], "tags": texts["tags"],
                     "categoryId": account.category_id},
         "status": {"privacyStatus": account.privacy, "selfDeclaredMadeForKids": False},
     }
-    try:
-        youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
-        media = MediaFileUpload(str(path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-        request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-        response = None
-        while response is None:
-            _, response = request.next_chunk(num_retries=3)
-    except RefreshError as exc:
-        raise AccountError(f"jeton YouTube refusé, reconnecter le compte : {exc}", 6 * 3600, reconnect=True) from exc
-    except HttpError as exc:
-        reason = _youtube_error_reason(exc)
-        status = exc.resp.status
-        if reason in {"quotaExceeded", "dailyLimitExceeded"}:
-            raise AccountError(f"quota YouTube épuisé ({reason})", _until_pacific_midnight()) from exc
-        if reason == "uploadLimitExceeded":
-            raise AccountError("limite d'uploads YouTube atteinte pour la chaîne", 12 * 3600) from exc
-        if reason in {"rateLimitExceeded", "userRateLimitExceeded"} or status == 429:
-            raise AccountError(f"YouTube limite le débit ({reason})", 1800) from exc
-        if status == 401 or reason in {"authError", "youtubeSignupRequired", "forbidden"}:
-            raise AccountError(f"compte YouTube non autorisé ({reason or status})", 6 * 3600, reconnect=True) from exc
-        if status in (400, 403):
-            raise PermanentError(f"YouTube a refusé l'upload ({reason}) : {exc}") from exc
-        raise
+    size = path.stat().st_size
+    with httpx.Client(timeout=httpx.Timeout(60, write=600)) as client:
+        r = client.post(YOUTUBE_UPLOAD_API, params={"uploadType": "resumable", "part": "snippet,status"},
+                        json=body, headers={**headers, "X-Upload-Content-Length": str(size),
+                                            "X-Upload-Content-Type": "video/mp4"})
+        _youtube_raise(r, "ouverture de l'envoi YouTube")
+        response = _youtube_send(client, r.headers["Location"], path, size, headers)
     video_id = response["id"]
     return {"id": video_id, "url": f"https://youtube.com/shorts/{video_id}",
             "privacy": (response.get("status") or {}).get("privacyStatus"), "requested_privacy": account.privacy}
@@ -168,6 +205,7 @@ def pacific_day(now: float | None = None) -> str:
 # =============================================================================== TikTok
 
 TIKTOK_API = "https://open.tiktokapis.com"
+TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
 TIKTOK_SCOPES = "user.info.basic,video.publish,video.list"           # mode direct
 TIKTOK_INBOX_SCOPES = "user.info.basic,video.upload,video.list"      # mode brouillon (inbox)
 TIKTOK_POST_SCOPE = {"direct": "video.publish", "inbox": "video.upload"}
@@ -192,7 +230,7 @@ def tiktok_scopes(account: AccountConfig) -> str:
 def tiktok_authorize_url(redirect_uri: str, state: str, scopes: str = TIKTOK_SCOPES) -> str:
     params = {"client_key": require_env("TIKTOK_CLIENT_KEY"), "scope": scopes,
               "response_type": "code", "redirect_uri": redirect_uri, "state": state}
-    return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(params)
+    return TIKTOK_AUTH + "?" + urlencode(params)
 
 
 def _tiktok_token_request(data: dict) -> dict:
@@ -366,6 +404,8 @@ def tiktok_publish_status(account: AccountConfig, store: Store, publish_id: str)
 # =============================================================================== Instagram
 
 IG_GRAPH = "https://graph.instagram.com"
+IG_AUTH = "https://www.instagram.com/oauth/authorize"
+IG_OAUTH_TOKEN = "https://api.instagram.com/oauth/access_token"
 IG_SCOPES = "instagram_business_basic,instagram_business_content_publish,instagram_business_manage_insights"
 IG_METRICS_SCOPE = "instagram_business_manage_insights"   # GET /<media>/insights?metric=views
 IG_PERMISSION_ERRORS = {10, 200}
@@ -376,11 +416,11 @@ IG_RATE_ERRORS = {4, 17, 32, 613, 9}
 def instagram_authorize_url(redirect_uri: str, state: str) -> str:
     params = {"client_id": require_env("INSTAGRAM_APP_ID"), "redirect_uri": redirect_uri,
               "response_type": "code", "scope": IG_SCOPES, "state": state}
-    return "https://www.instagram.com/oauth/authorize?" + urlencode(params)
+    return IG_AUTH + "?" + urlencode(params)
 
 
 def instagram_exchange_code(code: str, redirect_uri: str, api_version: str) -> dict:
-    r = httpx.post("https://api.instagram.com/oauth/access_token", timeout=30, data={
+    r = httpx.post(IG_OAUTH_TOKEN, timeout=30, data={
         "client_id": require_env("INSTAGRAM_APP_ID"), "client_secret": require_env("INSTAGRAM_APP_SECRET"),
         "grant_type": "authorization_code", "redirect_uri": redirect_uri, "code": code})
     r.raise_for_status()
@@ -576,7 +616,7 @@ def _youtube_access_token(account: AccountConfig, store: Store) -> str:
         "client_id": require_env("YOUTUBE_CLIENT_ID"), "client_secret": require_env("YOUTUBE_CLIENT_SECRET"),
         "refresh_token": _youtube_refresh_token(account, store), "grant_type": "refresh_token"})
     if r.status_code >= 400:
-        raise AccountError(f"jeton YouTube refusé : {r.text[:200]}", reconnect=True)
+        raise AccountError(f"jeton YouTube refusé, reconnecter le compte : {r.text[:200]}", 6 * 3600, reconnect=True)
     return str(r.json()["access_token"])
 
 
@@ -597,7 +637,7 @@ def fetch_profile(account: AccountConfig, store: Store) -> dict:
     """Profil du compte connecté : {"username", "display_name", "account_type"} (champs absents = None).
     Instagram : lève NotProfessionalError pour un compte non professionnel."""
     if account.platform == "youtube":
-        r = httpx.get("https://www.googleapis.com/youtube/v3/channels", timeout=30,
+        r = httpx.get(YOUTUBE_CHANNELS_API, timeout=30,
                       params={"part": "snippet", "mine": "true"},
                       headers={"Authorization": f"Bearer {_youtube_access_token(account, store)}"})
         r.raise_for_status()
@@ -787,3 +827,27 @@ def fetch_metrics(account: AccountConfig, remote_ids: list[str], store: Store,
     if account.platform == "tiktok":
         return _tiktok_metrics(account, ids, store)
     return _instagram_metrics(account, ids, store)
+
+
+# =============================================================================== faux serveurs
+
+URL_SETTINGS = ("GOOGLE_AUTH", "GOOGLE_TOKEN", "YOUTUBE_UPLOAD_API", "YOUTUBE_CHANNELS_API", "YOUTUBE_VIDEOS_API",
+                "TIKTOK_API", "TIKTOK_AUTH", "IG_GRAPH", "IG_AUTH", "IG_OAUTH_TOKEN")
+
+
+def use_base_url(base: str) -> dict[str, str]:
+    """Redirige les trois plateformes vers des faux serveurs (videocam.fakes) : tests de bout en bout et
+    démonstration locale. Renvoie les adresses d'origine (pour restore_urls)."""
+    b = base.rstrip("/")
+    saved = {k: globals()[k] for k in URL_SETTINGS}
+    globals().update({
+        "GOOGLE_AUTH": f"{b}/fake/authorize", "GOOGLE_TOKEN": f"{b}/google/token",
+        "YOUTUBE_UPLOAD_API": f"{b}/upload/youtube/v3/videos", "YOUTUBE_CHANNELS_API": f"{b}/youtube/v3/channels",
+        "YOUTUBE_VIDEOS_API": f"{b}/youtube/v3/videos", "TIKTOK_API": f"{b}/tiktok",
+        "TIKTOK_AUTH": f"{b}/fake/authorize", "IG_GRAPH": f"{b}/ig", "IG_AUTH": f"{b}/fake/authorize",
+        "IG_OAUTH_TOKEN": f"{b}/ig-oauth/access_token"})
+    return saved
+
+
+def restore_urls(saved: dict[str, str]) -> None:
+    globals().update(saved)

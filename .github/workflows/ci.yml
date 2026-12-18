@@ -30,5 +30,8 @@ jobs:
       - name: Type-check with mypy
         run: mypy src/videocam
 
+      - name: Bout en bout (faux YouTube, TikTok, Instagram)
+        run: pytest -v tests/test_bout_en_bout.py
+
       - name: Run pytest
         run: pytest -v
