@@ -602,6 +602,23 @@ class Store:
                       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
                    (key, value, time.time()))
 
+    def first_published(self, account: str) -> float | None:
+        rows = self._all("SELECT MIN(published_at) AS t FROM jobs WHERE account=? AND status='done'", (account,))
+        return rows[0]["t"] if rows else None
+
+    def published_count(self, account: str) -> int:
+        rows = self._all("SELECT COUNT(*) AS n FROM jobs WHERE account=? AND status='done'", (account,))
+        return int(rows[0]["n"]) if rows else 0
+
+    def fingerprints(self, since: float) -> list[tuple[int, str | None, list[str]]]:
+        """(id, clip_key, empreintes) des clips de la bibliothèque reçus depuis `since`."""
+        out = []
+        for r in self._all("SELECT id, clip_key, meta FROM clips WHERE purged=0 AND created_at >= ?", (since,)):
+            hashes = json.loads(r["meta"]).get("phash") or []
+            if hashes:
+                out.append((r["id"], r["clip_key"], hashes))
+        return out
+
     def jobs_created_since(self, since: float) -> dict[str, int]:
         """Clips arrivés dans la file de chaque compte depuis `since` (hors annulations)."""
         rows = self._all("""SELECT account, COUNT(*) AS n FROM jobs WHERE created_at >= ? AND status != 'cancelled'

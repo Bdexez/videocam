@@ -447,6 +447,8 @@ def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store
                             "caption": texts["caption"][:2200], "share_to_feed": str(account.share_to_feed).lower()}
         if texts.get("cover_ms"):
             container_params["thumb_offset"] = str(int(texts["cover_ms"]))  # image de couverture choisie par le PC
+        if texts.get("trial"):  # période d'essai : trial reel, montré aux non-abonnés ; à partager depuis l'appli
+            container_params["trial_params"] = json.dumps({"graduation_strategy": "MANUAL"})
         r = client.post(f"{base}/{tok['user_id']}/media", data=container_params)
         _ig_raise(r, "création du conteneur Instagram")
         container = r.json()["id"]

@@ -35,7 +35,9 @@ from .hallucinations import clean_transcript
 from .highlights import LLMUsage, select_highlights, sentence_lines
 from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
+from .moderation import moderate
 from .music import MusicBank
+from .phash import video_phashes
 from .render import render_clip, validate_output
 from .shipper import Shipper
 from .sources import (
@@ -48,6 +50,7 @@ from .sources import (
     source_needed,
     source_yield,
 )
+from .sponsorblock import fetch_segments, overlaps_sponsor, strip_transcript
 from .timing import Timings
 from .transcribe import transcribe
 from .translate import translate_clip
@@ -78,6 +81,7 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
         "hook_variants": clip.hook_variants,
         "theme": clip.theme or None, "mood": clip.mood or None,
         "series": {"id": f"{meta.id}:{clip.series}", "part": clip.part, "parts": clip.parts} if clip.parts > 1 else None,
+        "review": clip.review or None,
     }
 
 
@@ -213,11 +217,20 @@ class Pipeline:
             if cfg.highlights.audio_cues:
                 with timings.stage("audio_cues"):
                     cues = line_cues(sentence_lines(transcript), audio_envelope(audio))
+            sponsor: list = []
+            if cfg.ingest.sponsorblock and not meta.is_local and ("youtube.com" in meta.url or "youtu.be" in meta.url):
+                with timings.stage("sponsorblock"):
+                    sponsor = fetch_segments(meta.id, cfg.ingest.sponsorblock_categories)
+                if sponsor:
+                    log.info("%s : %d passage(s) sponsorisé(s) retiré(s) (SponsorBlock)", meta.id, len(sponsor))
             usage = LLMUsage(model=cfg.highlights.model)
             with timings.stage("llm"):
-                clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
-                                          extra_instructions=opts.extra_instructions, usage_out=usage,
-                                          audio_cues=cues)
+                clips = select_highlights(meta, strip_transcript(transcript, sponsor), cfg.highlights,
+                                          max_clips=opts.max_clips, extra_instructions=opts.extra_instructions,
+                                          usage_out=usage, audio_cues=cues)
+            clips = [c for c in clips if not overlaps_sponsor(c, sponsor)]
+            if clips and cfg.highlights.moderation:
+                clips = self._moderate(meta.id, clips, transcript, timings)
             if usage.calls > 0:
                 self.db.record_llm_usage(
                     meta.id, usage.model, calls=usage.calls,
@@ -283,6 +296,26 @@ class Pipeline:
         log.info("%s : passages téléchargés, %.1f Mo en %.1f s (%.1f Mo/s)", meta.id, size_mb, elapsed,
                  size_mb / elapsed)
         return parts
+
+    def _moderate(self, video_id: str, clips: list[Clip], transcript: Transcript, timings: Timings) -> list[Clip]:
+        """Écarte les clips bloqués par la modération, marque ceux à valider à la main."""
+        hl = self.cfg.highlights
+        usage = LLMUsage(model=hl.moderation_model)
+        with timings.stage("moderation"):
+            verdicts = moderate(clips, transcript, hl, hl.moderation_model, usage_out=usage)
+        if usage.calls:
+            self.db.record_llm_usage(video_id, usage.model, calls=usage.calls, input_tokens=usage.input_tokens,
+                                     output_tokens=usage.output_tokens, estimated_cost_usd=usage.estimated_cost_usd)
+        kept = []
+        for clip, v in zip(clips, verdicts):
+            if v["verdict"] == "block":
+                log.warning("clip « %s » écarté par la modération : %s (%s)", clip.title, v["reason"],
+                            ", ".join(v["flags"]))
+                continue
+            if v["verdict"] == "review":
+                clip = replace(clip, review={"flags": v["flags"], "reason": v["reason"]})
+            kept.append(clip)
+        return kept
 
     # ------------------------------------------------------------------ passe de montage par compte
 
@@ -407,9 +440,10 @@ class Pipeline:
                 shutil.move(out, rejected)
                 raise RuntimeError(f"MP4 non conforme ({rejected}) : {' ; '.join(problems)}")
             cmeta = clip_meta(meta, clip, transcript, accounts, plan.layout, rights, niche)
+            out_duration = float(analysis.get("duration") or clip.duration)
             with clip_timings.stage("cover"):
-                cmeta["cover_ms"] = choose_cover_ms(out, float(analysis.get("duration") or clip.duration),
-                                                    self.root / "models")
+                cmeta["cover_ms"] = choose_cover_ms(out, out_duration, self.root / "models")
+                cmeta["phash"] = video_phashes(out, out_duration)
             clip_id = self.db.add_clip(meta.id, clip.start, clip.end, out, cmeta)
             with clip_timings.stage("variants"):
                 self._render_variants(cmeta, clip, part, words, transcript.language, out, clip_id, analysis)
@@ -623,7 +657,7 @@ class Pipeline:
                 self.db.mark_shipped(row["id"], error="MP4 non conforme : " + " ; ".join(problems))
                 continue
             try:
-                self.shipper.send(path, row["meta"])
+                answer = self.shipper.send(path, row["meta"]) or {}
             except httpx.HTTPStatusError as exc:
                 code = exc.response.status_code
                 if 400 <= code < 500 and code not in (401, 403, 408, 409, 429):
@@ -635,8 +669,12 @@ class Pipeline:
             except Exception:
                 log.exception("envoi au VPS impossible pour %s, nouvel essai au prochain tour", path.name)
                 break
-            self.db.mark_shipped(row["id"])
-            sent += 1
+            if answer.get("duplicate_of"):  # (un simple renvoi du même clip_key n'est pas un doublon)
+                log.info("clip %s refusé par le VPS : quasi-doublon du clip %s", path.name, answer.get("duplicate_of"))
+                self.db.mark_shipped(row["id"], error=f"quasi-doublon du clip {answer.get('duplicate_of')} du VPS")
+            else:
+                self.db.mark_shipped(row["id"])
+                sent += 1
             if not self.cfg.ingest.keep_media:
                 path.unlink(missing_ok=True)
         for row in self.db.unshipped_variants():

@@ -12,6 +12,7 @@ max_attempts: 5
 credit_source: true
 freshness_half_life_hours: 48     # un clip de 48 h compte moitié moins qu'un clip neuf de même score
 one_account_per_platform: true    # un clip ne part que sur un compte par plateforme (pas de doublons)
+dedupe_distance: 10               # refuse un clip trop proche d'un autre (empreinte perceptuelle, 0 = non)
 require_approval: false           # true = file `pending_review` avant publication (utile pour audit TikTok)
 max_upload_mb: 512                # taille maximale acceptée sur POST /api/clips
 media_url_ttl_seconds: 3600       # expiration des URLs signées /media/<fichier>

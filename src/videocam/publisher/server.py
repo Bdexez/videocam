@@ -46,6 +46,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ..config import AccountConfig, PublisherConfig, WorkerConfig, load_publisher_config, merge_central_config
+from ..phash import is_near_duplicate
 from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
 from .notify import Notifier
@@ -242,7 +243,7 @@ class Publisher:
         """Réglages préremplis d'un nouveau compte (étape 3 de l'ajout depuis le dashboard)."""
         per_day = {"youtube": 4, "tiktok": 5, "instagram": 4}.get(platform, 3)
         return {"timezone": self.cfg.timezone, "max_per_day": per_day, "slots": [], "window": ["09:00", "23:00"],
-                "languages": None, "niche": ""}
+                "languages": None, "niche": "", "ramp_up_days": 14, "trial_posts": 3}
 
     def create_account(self, name: str, platform: str) -> AccountConfig:
         if not ACCOUNT_NAME.fullmatch(name):
@@ -519,6 +520,11 @@ class Publisher:
                     (self.media_dir / file_name).unlink(missing_ok=True)
                     return {"file": existing["file"], "duplicate": True,
                             "jobs": self.store.jobs_for_clip(existing["id"])}
+            dup = self.find_duplicate(meta)
+            if dup is not None:
+                (self.media_dir / file_name).unlink(missing_ok=True)
+                log.info("clip « %s » refusé : quasi-doublon du clip %d (empreinte perceptuelle)", meta.get("title"), dup)
+                return {"file": None, "duplicate": True, "duplicate_of": dup, "jobs": []}
             clip_id = self.store.add_clip(file_name, meta)
             targets = self.resolve_targets(meta)
             sr = meta.get("series") or {}
@@ -526,13 +532,42 @@ class Publisher:
                 first = set(self.store.series_accounts(str(sr.get("id")), 1))
                 if first:
                     targets = [a for a in self.cfg.accounts if a.name in first and a.enabled]
+            review = meta.get("review") or None
             for account in targets:
-                initial = "pending_review" if self.requires_approval(account) else "queued"
+                initial = "pending_review" if review or self.requires_approval(account) else "queued"
                 self.store.add_job(clip_id, account.name, status=initial)
             jobs = self.store.jobs_for_clip(clip_id)
+        if review and jobs:
+            self.notifier.send("review_needed", f"Clip à valider : {meta.get('title')}",
+                               f"La modération demande une relecture ({', '.join(review.get('flags') or []) or '—'}) : "
+                               f"{review.get('reason') or 'sujet sensible'}. À valider ou refuser sur le tableau de bord.",
+                               key=f"review:{clip_id}", details={"clip_id": clip_id, **review})
         log.info("clip %d reçu (%s, score %s) -> %s", clip_id, meta.get("title"), meta.get("score"),
                  ", ".join(f"{j['account']}({j['status']})" for j in jobs) or "aucun compte")
         return {"file": file_name, "duplicate": False, "jobs": jobs}
+
+    def find_duplicate(self, meta: dict) -> int | None:
+        """Clip de la bibliothèque dont l'empreinte perceptuelle est trop proche (autre clip_key), ou None."""
+        hashes = meta.get("phash") or []
+        if not hashes or self.cfg.dedupe_distance <= 0:
+            return None
+        since = self.clock() - self.cfg.library.retention_days * 86400
+        for clip_id, key, other in self.store.fingerprints(since):
+            if key != meta.get("clip_key") and is_near_duplicate(hashes, other, self.cfg.dedupe_distance):
+                return clip_id
+        return None
+
+    def effective_schedule(self, account: AccountConfig, now: float) -> AccountConfig:
+        """Démarrage en douceur : plafond quotidien porté de 1 à max_per_day sur `ramp_up_days` jours."""
+        if account.ramp_up_days <= 0 or account.max_per_day <= 1:
+            return account
+        first = self.store.first_published(account.name)
+        days = (now - first) / 86400 if first else 0.0
+        cap = max(1, min(account.max_per_day, math.ceil(account.max_per_day * (days + 1) / account.ramp_up_days)))
+        return account if cap == account.max_per_day else account.model_copy(update={"max_per_day": cap})
+
+    def in_trial(self, account: AccountConfig) -> bool:
+        return account.trial_posts > 0 and self.store.published_count(account.name) < account.trial_posts
 
     def publish_now(self, job_id: int) -> dict:
         """Publie immédiatement un job (en file ou en attente de validation)."""
@@ -572,15 +607,27 @@ class Publisher:
         file_name, meta = self.media_for(account, job)
         texts = account_texts(account, meta, self.cfg.credit_source)
         texts["cover_ms"] = meta.get("cover_ms")
+        trial = self.in_trial(account)
+        if trial:  # période d'essai : publication privée
+            account = account.model_copy(update={"privacy": "private", "privacy_level": "SELF_ONLY"})
+            texts["trial"] = True
         path = self.media_dir / file_name
         if account.platform == "youtube":
-            return platforms.publish_youtube(path, texts, account, self.store)
-        if account.platform == "tiktok":
-            return platforms.publish_tiktok(path, texts, account, self.store, float(meta.get("duration") or 0))
-        if account.platform == "instagram":
-            url = self.sign_media_url(file_name)
-            return platforms.publish_instagram(url, texts, account, self.store)
-        raise PermanentError(f"plateforme inconnue : {account.platform}")
+            result = platforms.publish_youtube(path, texts, account, self.store)
+        elif account.platform == "tiktok":
+            result = platforms.publish_tiktok(path, texts, account, self.store, float(meta.get("duration") or 0))
+        elif account.platform == "instagram":
+            result = platforms.publish_instagram(self.sign_media_url(file_name), texts, account, self.store)
+        else:
+            raise PermanentError(f"plateforme inconnue : {account.platform}")
+        if trial:
+            n = self.store.published_count(account.name) + 1
+            result = result | {"trial": True}
+            self.notifier.send("trial_post", f"Publication d'essai {n}/{account.trial_posts} sur {account.name}",
+                               "Publiée en privé (Instagram : trial reel, montré aux non-abonnés seulement). "
+                               "Vérifie le rendu ; les publications suivantes seront publiques après l'essai.",
+                               key=f"trial:{account.name}:{n}", details={"account": account.name, "post": n})
+        return result
 
     def add_variant(self, file_name: str, data: dict) -> dict:
         clip = self.store.clip_by_key(str(data.get("clip_key") or ""))
@@ -745,7 +792,8 @@ class Publisher:
             zone = self.zone(account)
             local_now = datetime.fromtimestamp(now, zone)
             used = [(r["slot_at"], r["published_at"]) for r in self.store.used_slots(account.name, now - 2 * 86400)]
-            slot = due_slot(account, local_now, used, self.store.last_published(account.name))
+            slot = due_slot(self.effective_schedule(account, now), local_now, used,
+                            self.store.last_published(account.name))
             if slot is None:
                 continue
             job = self.pick(account, now)
@@ -1003,6 +1051,8 @@ class Publisher:
                 "configured": bool(rows.get(a.name, {}).get("configured", 1)),
                 "niche": a.niche, "languages": a.languages,
                 "edit": {"watermark": a.watermark, "music": a.music, "subtitles_lang": a.subtitles_lang},
+                "effective_max_per_day": self.effective_schedule(a, now).max_per_day,
+                "trial_left": max(0, a.trial_posts - self.store.published_count(a.name)) if a.trial_posts else 0,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -1358,6 +1408,10 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         else:
             state = "actif"
         mode_tag = " <small>(validation)</small>" if a.get("require_approval") else ""
+        if a.get("trial_left"):
+            mode_tag += f" <small>(essai : {a['trial_left']} publication(s) privée(s))</small>"
+        if a.get("effective_max_per_day") and a["effective_max_per_day"] < a["max_per_day"]:
+            mode_tag += f" <small>(démarrage : {a['effective_max_per_day']}/{a['max_per_day']} par jour)</small>"
         if a.get("tiktok_mode") == "inbox":
             mode_tag += ' <small title="brouillons à finaliser dans l\'appli TikTok">(brouillons)</small>'
         an_err = a.get("analytics_error")
@@ -1724,6 +1778,8 @@ SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglage
     ("watermark", "Filigrane propre au compte (ex. @moncompte ; le PC rend une variante)", "str"),
     ("music", "Musique de fond (banque du PC, selon l'humeur du clip)", "bool"),
     ("subtitles_lang", "Sous-titres et légendes traduits dans cette langue (ex. en ; vide = langue du clip)", "str"),
+    ("ramp_up_days", "Démarrage en douceur : jours pour atteindre le maximum par jour (0 = tout de suite)", "int"),
+    ("trial_posts", "Période d'essai : premières publications en privé", "int"),
 ]
 PLATFORM_FIELDS = {
     "youtube": [("privacy", "Confidentialité (public, unlisted, private)", "str")],

@@ -149,6 +149,9 @@ class IngestConfig(BaseModel):
     download_mode: Literal["auto", "sections", "full"] = "auto"
     sections_max_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
     section_padding_s: float = Field(default=2.0, ge=0.0)
+    # Passages sponsorisés signalés par SponsorBlock : retirés de ce que lit l'IA, clips qui les chevauchent écartés
+    sponsorblock: bool = True
+    sponsorblock_categories: list[str] = Field(default_factory=lambda: ["sponsor", "selfpromo", "interaction"])
 
 
 # Phrases que Whisper invente sur les silences et la musique (comparées sans casse ni ponctuation)
@@ -251,6 +254,9 @@ class HighlightsConfig(BaseModel):
     series: bool = False
     series_max_parts: int = Field(default=2, ge=2, le=3)
     translation_model: str | None = None  # sous-titres traduits (comptes avec subtitles_lang) ; None = model
+    # Modération avant rendu par un modèle léger : « block » écarte le clip, « review » le met en validation
+    moderation: bool = True
+    moderation_model: str = "claude-haiku-5-5"
     rerank_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
@@ -572,6 +578,12 @@ class AccountConfig(PlatformSchedule):
     # Sous-titres, accroche et légendes traduits dans cette langue (ex. "en") ; le compte accepte alors les
     # clips de toutes les langues, publiés dans leur variante traduite
     subtitles_lang: str | None = None
+    # Démarrage en douceur d'un nouveau compte : plafond quotidien porté progressivement à max_per_day sur
+    # ramp_up_days jours à partir de la première publication (0 = plafond plein tout de suite)
+    ramp_up_days: int = Field(default=0, ge=0, le=90)
+    # Période d'essai : les N premières publications partent en privé (YouTube private, TikTok SELF_ONLY,
+    # Instagram trial reel montré aux non-abonnés seulement), le temps de vérifier le rendu
+    trial_posts: int = Field(default=0, ge=0, le=20)
     # YouTube
     privacy: Literal["public", "unlisted", "private"] = "public"
     category_id: str = "24"               # Entertainment
@@ -663,6 +675,9 @@ class PublisherConfig(BaseModel):
     # Un même clip n'est publié que sur UN compte par plateforme (le moins chargé) : évite le
     # contenu dupliqué entre tes comptes, que les plateformes pénalisent.
     one_account_per_platform: bool = True
+    # Anti-doublon : un clip dont l'empreinte perceptuelle est trop proche d'un clip de la bibliothèque est
+    # refusé (distance de Hamming maximale par image ; 0 = désactivé)
+    dedupe_distance: int = Field(default=10, ge=0, le=32)
     require_approval: bool = False        # si True, les clips arrivent en `pending_review` avant publication
     max_upload_mb: int = Field(default=512, ge=1)
     media_url_ttl_seconds: int = Field(default=3600, ge=60)

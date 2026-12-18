@@ -209,6 +209,24 @@ appel au modèle `highlights.translation_model`, ou à celui de la sélection), 
 Le VPS attend cette variante avant de publier sur ce compte ; un clip rendu avant l'ajout du compte, sans
 version traduite, ne lui est pas redistribué.
 
+### Garde-fous de publication
+
+- **SponsorBlock** (`ingest.sponsorblock`) : les passages sponsorisés signalés par la communauté sont retirés de
+  ce que lit l'IA, et un clip qui les chevauche est écarté. La requête n'envoie qu'un préfixe de hash de
+  l'identifiant de la vidéo.
+- **Modération** (`highlights.moderation`) : avant le rendu, un modèle léger relit chaque clip retenu au regard
+  des règles des plateformes. Un clip clairement contraire est écarté ; un clip sensible part en validation
+  (« À valider » sur le tableau de bord, avec une notification). Si la modération ne répond pas, le clip part
+  en validation plutôt que d'être publié sans relecture.
+- **Anti-doublon** (`dedupe_distance` dans `publisher.yaml`) : le PC envoie une empreinte perceptuelle de chaque
+  clip ; le VPS refuse un clip trop proche d'un clip déjà dans la bibliothèque (même moment repris par une autre
+  chaîne, par exemple).
+- **Démarrage en douceur** (`ramp_up_days`, 14 jours par défaut pour un compte ajouté depuis le tableau de bord) :
+  un nouveau compte publie 1 clip par jour au début, puis son plafond monte jusqu'à `max_per_day`.
+- **Période d'essai** (`trial_posts`, 3 par défaut pour un nouveau compte) : les premières publications partent
+  en privé (YouTube « privée », TikTok « moi uniquement », Instagram en trial reel montré aux non-abonnés
+  seulement, à partager depuis l'appli). Une notification signale chacune pour que tu vérifies le rendu.
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le
