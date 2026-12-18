@@ -87,7 +87,51 @@ sudo bash deploy/install-vps.sh clips.mondomaine.fr
 2. La page de retour vérifie aussitôt le compte (nom, droits, quota) sans rien publier.
 3. Depuis le PC : `videocam check` refait la vérification pour tous les comptes.
 
-## 8. Lancement
+## 8. Premiers tests réels (avant de lancer l'automatique)
+
+Deux commandes vérifient pour de vrai ce que les tests automatiques simulent : l'appel à Claude et les
+uploads. Elles se lancent depuis le PC, dans le dossier du projet (le `.env` est lu automatiquement).
+
+### Appel à Claude : `videocam smoke llm`
+
+```bash
+videocam smoke llm                       # transcription fictive fournie (~4 min de podcast, en français)
+videocam smoke llm --model claude-haiku-5-5 --effort low     # comparer un modèle moins cher
+videocam smoke llm --transcript data/transcripts/<id>.json   # une de tes transcriptions en cache
+```
+
+Aucune vidéo n'est téléchargée : la commande envoie la transcription au modèle configuré dans `config.yaml`
+(`highlights`), puis affiche les clips retenus (bornes, score, titre, accroche, raison), les tokens
+consommés (entrée, sortie, **cache lu**, **cache écrit**) et le coût estimé. Ce qu'il faut vérifier :
+
+- `✔ N clip(s) retenu(s)` : la clé API, le modèle et la sortie JSON structurée fonctionnent ;
+- `⚠ aucun clip retenu` : l'appel a abouti mais rien n'a dépassé `min_score` ; baisse-le pour voir les scores ;
+- `✘ appel au LLM impossible` : le message donne la cause (clé invalide, modèle inconnu, crédit épuisé...).
+
+Coût : quelques centimes au plus par lancement avec un modèle Sonnet.
+
+### Upload : `videocam smoke upload <compte>`
+
+```bash
+videocam smoke upload yt-main                     # YouTube : vidéo privée
+videocam smoke upload yt-main --privacy unlisted  # YouTube : non répertoriée
+videocam smoke upload tiktok-main                 # TikTok : SELF_ONLY (visible par toi seul)
+videocam smoke upload insta-main                  # Instagram : conteneur traité, NON publié
+videocam smoke upload yt-main --file mon_clip.mp4 # envoyer un de tes clips au lieu de la mire
+```
+
+Le PC génère un clip vertical de 6 s (mire + bip, 1080x1920, H.264 + AAC) et l'envoie au VPS, qui le
+publie sur le compte demandé **hors de la file d'attente** et sans tenir compte des réglages de
+confidentialité du compte : privé sur YouTube, `SELF_ONLY` sur TikTok. Instagram n'a pas de mode privé
+pour les Reels : par défaut le conteneur est créé et traité par Instagram (ce qui valide le jeton, les
+droits et le téléchargement via l'URL signée du VPS) mais **pas publié** ; il expire seul sous 24 h.
+`--publish-instagram` publie réellement le Reel, en public : à supprimer ensuite depuis l'appli.
+
+La commande répond quand la plateforme a fini (jusqu'à une quinzaine de minutes pour Instagram).
+`reconnexion nécessaire` signifie que le jeton du compte est refusé : rouvre le lien affiché. Pense à
+supprimer les vidéos de test depuis YouTube Studio et l'appli TikTok.
+
+## 9. Lancement
 
 ```bash
 videocam doctor           # ffmpeg, GPU, clés, VPS joignable

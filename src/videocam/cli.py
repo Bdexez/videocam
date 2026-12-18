@@ -220,6 +220,88 @@ def check(config: Path = ConfigOpt) -> None:
         raise typer.Exit(1)
 
 
+smoke_app = typer.Typer(help="Tests réels minimaux : un vrai appel au LLM, un vrai upload de test.",
+                        no_args_is_help=True)
+app.add_typer(smoke_app, name="smoke")
+
+
+@smoke_app.command("llm")
+def smoke_llm(config: Path = ConfigOpt,
+              transcript: Path | None = typer.Option(None, help="transcription JSON (défaut : fixture fournie)"),
+              model: str | None = typer.Option(None, help="surcharge highlights.model"),
+              effort: str | None = typer.Option(None, help="surcharge highlights.effort"),
+              max_clips: int | None = typer.Option(None, "--max-clips", "-n", min=1),
+              verbose: bool = False) -> None:
+    """Un vrai appel au LLM sur une transcription fixture : clips, tokens (dont cache) et coût."""
+    from . import smoke
+    from .config import HighlightsConfig, WorkerConfig, load_worker_config
+
+    _setup_logging(verbose)
+    cfg = load_worker_config(config) if config.exists() else WorkerConfig()
+    updates = {k: v for k, v in {"model": model, "effort": effort}.items() if v}
+    hl = HighlightsConfig.model_validate(cfg.highlights.model_dump() | updates)
+    if hl.provider == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
+        typer.echo("✘ ANTHROPIC_API_KEY absente (.env ou environnement)")
+        raise typer.Exit(1)
+    src = transcript or smoke.FIXTURE_TRANSCRIPT
+    typer.echo(f"• {hl.provider} / {hl.model} (effort {hl.effort}) sur {src.name}")
+    try:
+        res = smoke.run_llm(hl, transcript, max_clips=max_clips)
+    except Exception as exc:
+        typer.echo(f"✘ appel au LLM impossible : {type(exc).__name__}: {exc}")
+        raise typer.Exit(1) from exc
+    u = res.usage
+    typer.echo(f"• transcription {res.transcript.duration:.0f} s ({res.transcript.language}), "
+               f"{u.calls} appel(s) en {res.elapsed_s:.1f} s")
+    if res.clips:
+        typer.echo(f"✔ {len(res.clips)} clip(s) retenu(s) (score ≥ {hl.min_score})")
+    else:
+        typer.echo(f"⚠ aucun clip retenu au-dessus de min_score ({hl.min_score}) : l'appel a pourtant abouti")
+    for i, c in enumerate(res.clips, 1):
+        typer.echo(f"  {i}. [{c.start:.1f}–{c.end:.1f} s, {c.duration:.0f} s] score {c.score} — {c.title}")
+        typer.echo(f"     accroche : {c.hook}")
+        if c.reason:
+            typer.echo(f"     raison : {c.reason}")
+    typer.echo(f"• tokens : entrée {u.input_tokens} · sortie {u.output_tokens} · "
+               f"cache lu {u.cache_read_tokens} · cache écrit {u.cache_creation_tokens}")
+    typer.echo(f"• coût estimé : ${u.estimated_cost_usd:.4f}")
+
+
+@smoke_app.command("upload")
+def smoke_upload(account: str = typer.Argument(..., help="nom du compte dans publisher.yaml"),
+                 config: Path = ConfigOpt,
+                 file: Path | None = typer.Option(None, help="clip à envoyer (défaut : clip de test généré)"),
+                 privacy: str = typer.Option("private", help="YouTube : private ou unlisted"),
+                 publish_instagram: bool = typer.Option(
+                     False, help="Instagram : publier réellement (PUBLIC, aucun mode privé n'existe)")) -> None:
+    """Envoie un clip de test en privé / non répertorié sur un compte, via le VPS."""
+    import tempfile
+
+    from . import smoke
+    from .config import load_worker_config
+    from .shipper import Shipper
+
+    if privacy not in ("private", "unlisted"):
+        raise typer.BadParameter("privacy : private ou unlisted")
+    cfg = load_worker_config(config)
+    if not cfg.shipper.vps_url:
+        raise typer.BadParameter("shipper.vps_url n'est pas renseigné dans la config")
+    shipper = Shipper(cfg.shipper)
+    with tempfile.TemporaryDirectory(prefix="videocam-smoke-") as tmp:
+        clip = file or smoke.make_test_clip(Path(tmp) / "videocam-smoke.mp4")
+        typer.echo(f"• envoi de {clip.name} vers {account} (peut prendre plusieurs minutes)...")
+        res = shipper.smoke_upload(clip, account, privacy=privacy, publish_instagram=publish_instagram)
+    mark = "✔" if res.get("ok") else "✘"
+    typer.echo(f"{mark} {res.get('account', account)} ({res.get('platform', '?')}) : {res.get('detail', '')}")
+    result = res.get("result") or {}
+    if result.get("url"):
+        typer.echo(f"    {result['url']}")
+    if res.get("reconnect"):
+        typer.echo(f"    reconnexion nécessaire : {cfg.shipper.vps_url.rstrip('/')}/oauth/{account}/start")
+    if not res.get("ok"):
+        raise typer.Exit(1)
+
+
 @app.command("auth-youtube")
 def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
     """Ancien mode : connexion YouTube en local, affiche le refresh token à mettre sur le VPS.

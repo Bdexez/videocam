@@ -5,6 +5,7 @@
 - GET  /api/jobs                     historique et file (filtres ?status= &account=)
 - POST /api/jobs/{id}/retry|cancel   gestion manuelle d'un job
 - POST /api/accounts/{nom}/resume    lève la pause d'un compte
+- POST /api/accounts/{nom}/smoke-upload  upload de test en privé (videocam smoke upload)
 - GET  /api/check                    vérifie chaque compte auprès de sa plateforme, sans rien publier
 - GET  /login · POST /login|logout   authentification par cookie de session (HttpOnly, Secure, SameSite=Lax)
 - GET  /dashboard                    tableau de bord HTML (protégé par cookie de session ou Bearer)
@@ -38,8 +39,10 @@ from zoneinfo import ZoneInfo
 from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
+from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
 from .notify import Notifier
 from .platforms import AccountError, PermanentError
@@ -192,6 +195,39 @@ class Publisher:
             url = self.sign_media_url(job["file"])
             return platforms.publish_instagram(url, texts, account, self.store)
         raise PermanentError(f"plateforme inconnue : {account.platform}")
+
+    def smoke_upload(self, account: AccountConfig, file_name: str, privacy: str = "private",
+                     publish_instagram: bool = False) -> dict:
+        """Upload de test hors file d'attente, en privé : YouTube `private`/`unlisted`, TikTok `SELF_ONLY`,
+        Instagram conteneur traité mais non publié (sauf `publish_instagram`, qui publie en public)."""
+        path = self.media_dir / file_name
+        base = {"account": account.name, "platform": account.platform}
+        tags = ["videocam", "test"]
+        try:
+            if account.platform == "youtube":
+                texts = {"title": SMOKE_TITLE, "description": SMOKE_DESCRIPTION, "tags": tags}
+                res = platforms.publish_youtube(path, texts, account.model_copy(update={"privacy": privacy}),
+                                                self.store)
+                detail = f"vidéo envoyée en {privacy} (id {res['id']})"
+            elif account.platform == "tiktok":
+                texts = {"caption": f"{SMOKE_TITLE}\n\n{SMOKE_DESCRIPTION}"}
+                res = platforms.publish_tiktok(path, texts, account.model_copy(update={"privacy_level": "SELF_ONLY"}),
+                                               self.store, duration=6.0)
+                detail = f"vidéo envoyée en SELF_ONLY (visible par toi seul), id {res['id']}"
+            elif account.platform == "instagram":
+                texts = {"caption": f"{SMOKE_TITLE}\n\n{SMOKE_DESCRIPTION}"}
+                res = platforms.publish_instagram(self.sign_media_url(file_name), texts, account, self.store,
+                                                  publish=publish_instagram)
+                detail = ("Reel PUBLIÉ (public) : supprime-le depuis l'appli" if publish_instagram else
+                          f"conteneur Reels {res['id']} traité par Instagram, non publié (expire seul sous 24 h)")
+            else:
+                raise PermanentError(f"plateforme inconnue : {account.platform}")
+        except AccountError as exc:
+            return {**base, "ok": False, "reconnect": exc.reconnect, "detail": f"compte bloqué : {exc}"}
+        except Exception as exc:
+            return {**base, "ok": False, "reconnect": False, "detail": f"{type(exc).__name__}: {exc}"}
+        log.info("upload de test réussi sur %s : %s", account.name, res)
+        return {**base, "ok": True, "reconnect": False, "detail": detail, "result": res}
 
     def pick(self, account: AccountConfig, now: float):
         """Meilleur job en attente pour ce compte : score de l'IA pondéré par la fraîcheur."""
@@ -500,15 +536,8 @@ def serve_media(filename: str, request: Request, exp: int | None = None, sig: st
     return FileResponse(target, media_type="video/mp4")
 
 
-@app.post("/api/clips", dependencies=[Depends(check_token)])
-async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
-                       pub: Publisher = Depends(get_publisher)) -> dict:
-    try:
-        data = json.loads(meta)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(400, f"meta n'est pas du JSON : {exc}") from exc
-    if not data.get("title"):
-        raise HTTPException(400, "meta.title manquant")
+async def _save_upload(file: UploadFile, pub: Publisher) -> str:
+    """Enregistre un MP4 reçu dans media_dir (en-tête vérifié, taille plafonnée) ; renvoie son nom."""
     name = f"{secrets.token_urlsafe(16)}.mp4"
     dest = pub.media_dir / name
     max_bytes = pub.cfg.max_upload_mb * 1024 * 1024
@@ -527,10 +556,43 @@ async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
                 f.write(chunk)
         if not is_valid_mp4_header(bytes(header)):
             raise HTTPException(400, "fichier MP4 invalide ou vide")
-        return pub.enqueue(name, data)
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
+    return name
+
+
+@app.post("/api/clips", dependencies=[Depends(check_token)])
+async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
+                       pub: Publisher = Depends(get_publisher)) -> dict:
+    try:
+        data = json.loads(meta)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"meta n'est pas du JSON : {exc}") from exc
+    if not data.get("title"):
+        raise HTTPException(400, "meta.title manquant")
+    name = await _save_upload(file, pub)
+    try:
+        return pub.enqueue(name, data)
+    except BaseException:
+        (pub.media_dir / name).unlink(missing_ok=True)
+        raise
+
+
+@app.post("/api/accounts/{name}/smoke-upload", dependencies=[Depends(check_token)])
+async def smoke_upload(name: str, file: UploadFile = File(...), privacy: str = Form("private"),
+                       publish_instagram: bool = Form(False), pub: Publisher = Depends(get_publisher)) -> dict:
+    """Upload de test (privé / non répertorié) sur un compte, hors file d'attente. Répond une fois fini."""
+    account = pub.cfg.account(name)
+    if account is None:
+        raise HTTPException(404, "compte inconnu (voir `accounts` dans publisher.yaml)")
+    if privacy not in ("private", "unlisted"):
+        raise HTTPException(400, "privacy : private ou unlisted")
+    file_name = await _save_upload(file, pub)
+    try:
+        return await run_in_threadpool(pub.smoke_upload, account, file_name, privacy, publish_instagram)
+    finally:
+        (pub.media_dir / file_name).unlink(missing_ok=True)
 
 
 @app.get("/api/status", dependencies=[Depends(check_token)])

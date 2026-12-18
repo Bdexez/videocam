@@ -71,3 +71,13 @@ Légende : [x] fait · [ ] à faire
 - [x] P2.8 : notifications webhooks (Discord / Telegram / JSON) avec anti-spam & résumé quotidien, commande `videocam preview`
 - [x] P2.9 : boucle analytique (`metrics` dans `publisher.db`, récupération YouTube/TikTok/Instagram, `/api/analytics` et affichage dashboard)
 - [x] P2.10 : configuration `ruff` + `mypy` dans `pyproject.toml`, workflow GitHub Actions CI et suite de tests étendue
+
+## 9. Mise à l'épreuve et calibrage (lots 0 → 7, une PR par lot)
+- [x] Lot 0 : tests réels minimaux `videocam smoke llm` (tokens, cache, coût) et `videocam smoke upload <compte>` (privé)
+- [ ] Lot 1 : analytics fonctionnelles (scopes, erreurs visibles, TikTok sans identifiant public)
+- [ ] Lot 2 : mode TikTok « inbox » (brouillons à finaliser dans l'appli)
+- [ ] Lot 3 : sélection IA — prompt caching effectif, tarifs en config, grille de notation, fenêtres et re-classement
+- [ ] Lot 4 : banc d'évaluation `videocam eval`
+- [ ] Lot 5 : recadrage par plans, seuils relatifs, jump-cuts sur les mots, diarisation optionnelle
+- [ ] Lot 6 : validation des MP4, secrets séparés, droits par source, services systemd durcis
+- [ ] Lot 7 : textes par plateforme générés dans le même appel

@@ -47,3 +47,18 @@ class Shipper:
         r = self.client.get("/api/check", timeout=120)
         r.raise_for_status()
         return r.json()
+
+    def smoke_upload(self, path: Path, account: str, privacy: str = "private",
+                     publish_instagram: bool = False) -> dict:
+        """Upload de test sur un compte (privé / non répertorié) : le VPS répond quand c'est fini."""
+        with path.open("rb") as f:
+            r = self.client.post(
+                f"/api/accounts/{account}/smoke-upload",
+                data={"privacy": privacy, "publish_instagram": str(publish_instagram).lower()},
+                files={"file": (path.name, f, "video/mp4")},
+                timeout=httpx.Timeout(30, read=1500, write=600),
+            )
+        if r.status_code in (400, 404):
+            return {"ok": False, "account": account, "detail": r.json().get("detail", r.text)}
+        r.raise_for_status()
+        return r.json()

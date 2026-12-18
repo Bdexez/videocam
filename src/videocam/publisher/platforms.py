@@ -335,7 +335,10 @@ def _ig_raise(r: httpx.Response, what: str) -> None:
     raise PermanentError(msg)
 
 
-def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store: Store) -> dict:
+def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store: Store,
+                      publish: bool = True) -> dict:
+    """`publish=False` : crée et fait traiter le conteneur Reels sans le publier (test d'upload ; Instagram
+    n'a pas de mode privé, et un conteneur non publié expire seul au bout de 24 h)."""
     tok = _instagram_token(account, store)
     base = f"{IG_GRAPH}/{account.api_version}"
     auth = {"access_token": tok["access_token"]}
@@ -366,6 +369,8 @@ def publish_instagram(video_url: str, texts: dict, account: AccountConfig, store
             time.sleep(10)
         else:
             raise RuntimeError("Instagram : traitement toujours en cours après 15 min")
+        if not publish:
+            return {"id": container, "url": None, "container_only": True}
 
         r = client.post(f"{base}/{tok['user_id']}/media_publish", data={**auth, "creation_id": container})
         _ig_raise(r, "publication Instagram")

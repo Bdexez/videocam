@@ -59,6 +59,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[worker]"
 videocam setup                              # assistant : .env, config.yaml, publisher.yaml, liens
 videocam doctor                             # ffmpeg, GPU, NVENC, police, disque, clés, VPS joignable
+videocam smoke llm                          # vrai appel à Claude sur une transcription fictive (tokens, coût)
+videocam smoke upload yt-main               # vrai upload de test, en privé, sur un compte du VPS
 videocam preview "https://www.youtube.com/watch?v=..."   # aperçu rapide en local sans envoyer au VPS
 videocam process "https://www.youtube.com/watch?v=..."   # traite une vidéo (URL ou fichier local)
 videocam run                                # mode automatique (arrêt propre SIGTERM/SIGINT)
@@ -157,6 +159,7 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 | POST | `/api/jobs/{id}/approve` · `/reject` · `/publish-now` | validation humaine et publication immédiate |
 | POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job · retirer un job de la file |
 | POST | `/api/accounts/{nom}/resume` · `/check` | lever la pause d'un compte · vérifier la connexion |
+| POST | `/api/accounts/{nom}/smoke-upload` | upload de test en privé hors file (`videocam smoke upload`) |
 | GET / POST | `/api/analytics` · `/api/analytics/refresh` | métriques vues/likes/commentaires et corrélation par score |
 | GET | `/media/{fichier}?exp=&sig=` | téléchargement sécurisé par URL signée temporaire (Instagram) ou session |
 | GET / POST | `/login` · `/logout` · `/dashboard` | connexion par cookie de session et tableau de bord interactif |
