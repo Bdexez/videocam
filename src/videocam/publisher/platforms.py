@@ -6,6 +6,8 @@ Instagram API (connexion Instagram). Chaque `publish_*` renvoie {"id": ..., "url
                    le clip reste en file ;
 - toute autre exception : erreur passagère -> nouvel essai plus tard.
 
+Les statistiques (`fetch_metrics`) lèvent `MetricsError` : droit manquant, jeton refusé, clé absente...
+
 Les jetons sont stockés par compte dans la base du publisher, ce qui permet plusieurs comptes par plateforme.
 """
 
@@ -39,6 +41,20 @@ class AccountError(RuntimeError):
         super().__init__(message)
         self.pause_s = pause_s
         self.reconnect = reconnect
+
+
+class MetricsError(RuntimeError):
+    """Statistiques indisponibles pour ce compte ; `reconnect` : il faut refaire la connexion OAuth
+    (droit manquant ou jeton refusé). `partial` : métriques déjà récupérées avant l'erreur."""
+
+    def __init__(self, message: str, reconnect: bool = False, partial: dict | None = None):
+        super().__init__(message)
+        self.reconnect = reconnect
+        self.partial: dict[str, dict[str, int]] = partial or {}
+
+    @property
+    def user_message(self) -> str:
+        return f"reconnexion nécessaire : {self}" if self.reconnect else str(self)
 
 
 def _until_pacific_midnight() -> float:
@@ -141,7 +157,8 @@ def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Stor
 # =============================================================================== TikTok
 
 TIKTOK_API = "https://open.tiktokapis.com"
-TIKTOK_SCOPES = "user.info.basic,video.publish"
+TIKTOK_SCOPES = "user.info.basic,video.publish,video.list"
+TIKTOK_METRICS_SCOPE = "video.list"          # Display API : /v2/video/query/ (vues, likes, commentaires)
 TIKTOK_ACCOUNT_ERRORS = {
     "spam_risk_too_many_posts": 6 * 3600,
     "spam_risk_user_banned_from_posting": 24 * 3600,
@@ -150,6 +167,7 @@ TIKTOK_ACCOUNT_ERRORS = {
     "unaudited_client_can_only_post_to_private_accounts": 24 * 3600,
 }
 TIKTOK_AUTH_ERRORS = {"access_token_invalid", "scope_not_authorized", "scope_permission_missed"}
+TIKTOK_NO_POST_ID = "pas d'identifiant public TikTok (app non auditée ou post privé)"
 
 
 def tiktok_authorize_url(redirect_uri: str, state: str) -> str:
@@ -169,7 +187,14 @@ def _tiktok_token_request(data: dict) -> dict:
     now = time.time()
     return {"access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
             "open_id": tok.get("open_id"), "expires_at": now + tok.get("expires_in", 86400),
-            "refresh_expires_at": now + tok.get("refresh_expires_in", 31536000)}
+            "refresh_expires_at": now + tok.get("refresh_expires_in", 31536000),
+            "scopes": _split_scopes(tok.get("scope"))}
+
+
+def _split_scopes(raw) -> list[str]:
+    if isinstance(raw, (list, tuple)):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    return [x.strip() for x in str(raw or "").replace(" ", ",").split(",") if x.strip()]
 
 
 def tiktok_exchange_code(code: str, redirect_uri: str) -> dict:
@@ -182,9 +207,12 @@ def _tiktok_access_token(account: AccountConfig, store: Store) -> str:
         raise AccountError(f"TikTok non connecté : ouvrir /oauth/{account.name}/start", 6 * 3600, reconnect=True)
     if tok["expires_at"] - time.time() < 300:
         try:
-            tok = _tiktok_token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
+            new = _tiktok_token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
         except (httpx.HTTPStatusError, RuntimeError) as exc:
             raise AccountError(f"renouvellement du jeton TikTok impossible : {exc}", 6 * 3600, reconnect=True) from exc
+        if not new.get("scopes") and "scopes" in tok:
+            new["scopes"] = tok["scopes"]          # le renouvellement garde les droits accordés
+        tok = new
         store.save_token(account.name, tok)
     return tok["access_token"]
 
@@ -259,8 +287,11 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
             state = status.get("status")
             if state == "PUBLISH_COMPLETE":
                 post_ids = status.get("publicaly_available_post_id") or []  # orthographe de l'API TikTok
-                return {"id": str(post_ids[0]) if post_ids else publish_id, "publish_id": publish_id,
-                        "privacy": account.privacy_level}
+                if post_ids:
+                    return {"id": str(post_ids[0]), "publish_id": publish_id, "privacy": account.privacy_level}
+                # App non auditée ou post privé : TikTok ne donne pas d'identifiant public, donc pas de stats.
+                return {"id": None, "publish_id": publish_id, "privacy": account.privacy_level,
+                        "metrics_unavailable": TIKTOK_NO_POST_ID}
             if state == "FAILED":
                 raise PermanentError(f"TikTok a rejeté la vidéo : {status.get('fail_reason')}")
             time.sleep(5)
@@ -270,7 +301,9 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
 # =============================================================================== Instagram
 
 IG_GRAPH = "https://graph.instagram.com"
-IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+IG_SCOPES = "instagram_business_basic,instagram_business_content_publish,instagram_business_manage_insights"
+IG_METRICS_SCOPE = "instagram_business_manage_insights"   # GET /<media>/insights?metric=views
+IG_PERMISSION_ERRORS = {10, 200}
 IG_TOKEN_ERRORS = {190, 102}
 IG_RATE_ERRORS = {4, 17, 32, 613, 9}
 
@@ -287,7 +320,8 @@ def instagram_exchange_code(code: str, redirect_uri: str, api_version: str) -> d
         "grant_type": "authorization_code", "redirect_uri": redirect_uri, "code": code})
     r.raise_for_status()
     body = r.json()
-    short = (body.get("data") or [body])[0]["access_token"]
+    first = (body.get("data") or [body])[0]
+    short = first["access_token"]
     r = httpx.get(f"{IG_GRAPH}/access_token", timeout=30, params={
         "grant_type": "ig_exchange_token", "client_secret": require_env("INSTAGRAM_APP_SECRET"),
         "access_token": short})
@@ -296,7 +330,8 @@ def instagram_exchange_code(code: str, redirect_uri: str, api_version: str) -> d
     me = httpx.get(f"{IG_GRAPH}/{api_version}/me", timeout=30,
                    params={"fields": "user_id,username", "access_token": long["access_token"]}).json()
     return {"access_token": long["access_token"], "expires_at": time.time() + long.get("expires_in", 5184000),
-            "user_id": str(me.get("user_id") or me.get("id")), "username": me.get("username")}
+            "user_id": str(me.get("user_id") or me.get("id")), "username": me.get("username"),
+            "scopes": _split_scopes(first.get("permissions"))}
 
 
 def _instagram_token(account: AccountConfig, store: Store) -> dict:
@@ -458,84 +493,148 @@ def exchange_code(account: AccountConfig, code: str, redirect_uri: str) -> dict:
 
 # =============================================================================== analytics
 
+YOUTUBE_VIDEOS_API = "https://www.googleapis.com/youtube/v3/videos"
+METRICS_SCOPES = {"tiktok": TIKTOK_METRICS_SCOPE, "instagram": IG_METRICS_SCOPE}
 
-def fetch_metrics(account: AccountConfig, remote_ids: list[str], store: Store) -> dict[str, dict[str, int]]:
-    """Récupère les métriques basiques (vues, likes, commentaires) des clips publiés d'un compte.
-    Renvoie `{remote_id: {"views": int, "likes": int, "comments": int}}`.
-    """
-    ids = [rid for rid in dict.fromkeys(remote_ids) if rid]
-    if not ids or not is_connected(account, store):
-        return {}
+
+def granted_scopes(account: AccountConfig, store: Store) -> set[str] | None:
+    """Droits accordés lors de la connexion OAuth (None : jeton absent)."""
+    tok = store.get_token(account.name)
+    if not tok:
+        return None
+    return set(tok.get("scopes") or [])  # jeton antérieur sans « scopes » : connecté sans les droits analytics
+
+
+def missing_metrics_scope(account: AccountConfig, store: Store) -> str | None:
+    """Droit analytics manquant (TikTok, Instagram), sans appel réseau. YouTube passe par une clé API."""
+    needed = METRICS_SCOPES.get(account.platform)
+    scopes = granted_scopes(account, store)
+    if needed is None or scopes is None:
+        return None
+    return None if needed in scopes else needed
+
+
+def analytics_readiness(account: AccountConfig, store: Store, youtube_api_key: str | None) -> dict:
+    """État des statistiques d'un compte, sans appel réseau : {"ok", "detail", "reconnect"}."""
+    if account.platform == "youtube":
+        if youtube_api_key:
+            return {"ok": True, "detail": "statistiques publiques via la clé YOUTUBE_API_KEY", "reconnect": False}
+        return {"ok": False, "reconnect": False,
+                "detail": "clé YOUTUBE_API_KEY absente : statistiques YouTube indisponibles"}
+    if not is_connected(account, store):
+        return {"ok": False, "detail": "compte non connecté", "reconnect": True}
+    missing = missing_metrics_scope(account, store)
+    if missing:
+        return {"ok": False, "reconnect": True, "detail": f"reconnexion nécessaire : droit {missing} non accordé"}
+    return {"ok": True, "detail": f"droit {METRICS_SCOPES[account.platform]} accordé", "reconnect": False}
+
+
+def _stats(views, likes, comments) -> dict[str, int]:
+    return {"views": int(views or 0), "likes": int(likes or 0), "comments": int(comments or 0)}
+
+
+def _youtube_metrics(ids: list[str], api_key: str | None) -> dict[str, dict[str, int]]:
+    """Statistiques publiques (clé API) : le jeton OAuth `youtube.upload` ne permet pas de lire les vidéos.
+    Les vidéos privées (projet non audité) n'apparaissent pas dans la réponse."""
+    if not api_key:
+        raise MetricsError("clé YOUTUBE_API_KEY absente : statistiques YouTube indisponibles")
+    out: dict[str, dict[str, int]] = {}
+    with httpx.Client(timeout=30) as client:
+        for i in range(0, len(ids), 50):
+            r = client.get(YOUTUBE_VIDEOS_API, params={"part": "statistics", "id": ",".join(ids[i: i + 50]),
+                                                       "key": api_key})
+            if r.status_code >= 400:
+                try:
+                    err = r.json().get("error", {})
+                    reason = (err.get("errors") or [{}])[0].get("reason") or err.get("message")
+                except ValueError:
+                    reason = r.text[:200]
+                raise MetricsError(f"API YouTube ({r.status_code} {reason}) : vérifie YOUTUBE_API_KEY", partial=out)
+            for item in r.json().get("items") or []:
+                st = item.get("statistics") or {}
+                out[str(item["id"])] = _stats(st.get("viewCount"), st.get("likeCount"), st.get("commentCount"))
+    return out
+
+
+def _tiktok_metrics(account: AccountConfig, ids: list[str], store: Store) -> dict[str, dict[str, int]]:
+    missing = missing_metrics_scope(account, store)
+    if missing:
+        raise MetricsError(f"droit {missing} non accordé", reconnect=True)
     out: dict[str, dict[str, int]] = {}
     try:
-        if account.platform == "youtube":
-            from google.oauth2.credentials import Credentials
-            from googleapiclient.discovery import build
+        token = _tiktok_access_token(account, store)
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
+        with httpx.Client(base_url=TIKTOK_API, headers=headers, timeout=30) as client:
+            for i in range(0, len(ids), 20):  # 20 identifiants au plus par requête
+                data = _tiktok_post(client, "/v2/video/query/?fields=id,view_count,like_count,comment_count",
+                                    {"filters": {"video_ids": ids[i: i + 20]}})
+                for item in data.get("videos") or []:
+                    out[str(item["id"])] = _stats(item.get("view_count"), item.get("like_count"),
+                                                  item.get("comment_count"))
+    except AccountError as exc:
+        raise MetricsError(f"TikTok refuse la lecture des vidéos ({exc})", reconnect=exc.reconnect,
+                           partial=out) from exc
+    except (PermanentError, RuntimeError, httpx.HTTPError) as exc:
+        raise MetricsError(f"TikTok : {exc}", partial=out) from exc
+    return out
 
-            creds = Credentials(
-                token=None,
-                refresh_token=_youtube_refresh_token(account, store),
-                client_id=require_env("YOUTUBE_CLIENT_ID"),
-                client_secret=require_env("YOUTUBE_CLIENT_SECRET"),
-                token_uri=GOOGLE_TOKEN,
-                scopes=YOUTUBE_SCOPES,
-            )
-            youtube = build("youtube", "v3", credentials=creds, cache_discovery=False)
-            for i in range(0, len(ids), 50):
-                batch = ids[i: i + 50]
-                resp = youtube.videos().list(part="statistics", id=",".join(batch)).execute()
-                for item in resp.get("items") or []:
-                    st = item.get("statistics") or {}
-                    out[str(item["id"])] = {
-                        "views": int(st.get("viewCount") or 0),
-                        "likes": int(st.get("likeCount") or 0),
-                        "comments": int(st.get("commentCount") or 0),
-                    }
-            return out
 
-        if account.platform == "tiktok":
-            token = _tiktok_access_token(account, store)
-            headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
-            with httpx.Client(base_url=TIKTOK_API, headers=headers, timeout=30) as client:
-                for i in range(0, len(ids), 20):
-                    batch = ids[i: i + 20]
-                    data = _tiktok_post(
-                        client,
-                        "/v2/video/query/?fields=id,view_count,like_count,comment_count",
-                        {"filters": {"video_ids": batch}},
-                    )
-                    for item in data.get("videos") or []:
-                        out[str(item["id"])] = {
-                            "views": int(item.get("view_count") or 0),
-                            "likes": int(item.get("like_count") or 0),
-                            "comments": int(item.get("comment_count") or 0),
-                        }
-            return out
+def _ig_error(r: httpx.Response) -> dict:
+    try:
+        return r.json().get("error", {}) or {}
+    except ValueError:
+        return {"message": r.text[:200]}
 
+
+def _instagram_metrics(account: AccountConfig, ids: list[str], store: Store) -> dict[str, dict[str, int]]:
+    missing = missing_metrics_scope(account, store)
+    if missing:
+        raise MetricsError(f"droit {missing} non accordé", reconnect=True)
+    out: dict[str, dict[str, int]] = {}
+    try:
         tok = _instagram_token(account, store)
-        base = f"{IG_GRAPH}/{account.api_version}"
-        auth = {"access_token": tok["access_token"]}
-        with httpx.Client(timeout=30) as client:
-            for mid in ids:
-                r = client.get(f"{base}/{mid}", params={**auth, "fields": "like_count,comments_count"})
-                if r.status_code >= 400:
-                    continue
-                body = r.json()
-                views = 0
-                ri = client.get(f"{base}/{mid}/insights", params={**auth, "metric": "views"})
-                if ri.status_code >= 400:
-                    ri = client.get(f"{base}/{mid}/insights", params={**auth, "metric": "plays"})
-                if ri.status_code < 400:
-                    for m in ri.json().get("data") or []:
-                        vals = m.get("values") or []
-                        if vals:
-                            views = max(views, int(vals[0].get("value") or 0))
-                out[str(mid)] = {
-                    "views": views,
-                    "likes": int(body.get("like_count") or 0),
-                    "comments": int(body.get("comments_count") or 0),
-                }
-        return out
-    except Exception as exc:
-        log.warning("récupération des métriques impossible pour %s : %s", account.name, exc)
-        return out
+    except AccountError as exc:
+        raise MetricsError(str(exc), reconnect=exc.reconnect) from exc
+    base = f"{IG_GRAPH}/{account.api_version}"
+    auth = {"access_token": tok["access_token"]}
+    with httpx.Client(timeout=30) as client:
+        for mid in ids:
+            r = client.get(f"{base}/{mid}", params={**auth, "fields": "like_count,comments_count"})
+            if r.status_code >= 400:
+                err = _ig_error(r)
+                if err.get("code") in IG_TOKEN_ERRORS:
+                    raise MetricsError(f"jeton Instagram refusé : {err.get('message')}", reconnect=True, partial=out)
+                log.info("média Instagram %s illisible (%s), ignoré", mid, err.get("message"))
+                continue  # média supprimé
+            body = r.json()
+            ri = client.get(f"{base}/{mid}/insights", params={**auth, "metric": "views"})
+            if ri.status_code >= 400:
+                err = _ig_error(ri)
+                if err.get("code") in IG_PERMISSION_ERRORS | IG_TOKEN_ERRORS:
+                    raise MetricsError(f"droit {IG_METRICS_SCOPE} refusé par Instagram ({err.get('message')})",
+                                       reconnect=True, partial=out)
+                log.info("insights Instagram indisponibles pour %s (%s), ignoré", mid, err.get("message"))
+                continue
+            views = 0
+            for m in ri.json().get("data") or []:
+                vals = m.get("values") or []
+                if m.get("name", "views") == "views" and vals:
+                    views = max(views, int(vals[0].get("value") or 0))
+            out[str(mid)] = _stats(views, body.get("like_count"), body.get("comments_count"))
+    return out
+
+
+def fetch_metrics(account: AccountConfig, remote_ids: list[str], store: Store,
+                  youtube_api_key: str | None = None) -> dict[str, dict[str, int]]:
+    """Métriques (vues, likes, commentaires) des clips publiés d'un compte :
+    `{remote_id: {"views", "likes", "comments"}}`. Lève `MetricsError` au lieu d'avaler les erreurs."""
+    ids = [rid for rid in dict.fromkeys(remote_ids) if rid]
+    if not ids:
+        return {}
+    if account.platform == "youtube":
+        return _youtube_metrics(ids, youtube_api_key)
+    if not is_connected(account, store):
+        raise MetricsError("compte non connecté", reconnect=True)
+    if account.platform == "tiktok":
+        return _tiktok_metrics(account, ids, store)
+    return _instagram_metrics(account, ids, store)

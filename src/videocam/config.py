@@ -344,6 +344,8 @@ class AnalyticsConfig(BaseModel):
     enabled: bool = False
     interval_hours: float = Field(default=6.0, gt=0.0)
     lookback_days: int = Field(default=30, ge=1)
+    # YouTube : statistiques publiques lues avec une clé API (le jeton OAuth `youtube.upload` ne le permet pas)
+    youtube_api_key_env: str = "YOUTUBE_API_KEY"
 
 
 class PublisherConfig(BaseModel):

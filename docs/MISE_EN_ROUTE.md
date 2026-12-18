@@ -31,6 +31,10 @@ tokens d'entrée par analyse.
 4. *Identifiants* → *Créer des identifiants* → **ID client OAuth** → type **Application Web** :
    - URI de redirection autorisé : `https://<vps>/oauth/youtube/callback`
 5. Copie l'ID client et le secret → `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET`.
+6. Statistiques (optionnel, pour `analytics`) : *Identifiants* → *Créer des identifiants* → **Clé API**,
+   restreinte à l'API YouTube Data v3 → `YOUTUBE_API_KEY`. Le jeton de connexion (`youtube.upload`) ne permet
+   pas de lire les vues : les statistiques publiques passent par cette clé. Les vidéos privées (projet non
+   audité) n'ont pas de statistiques publiques.
 
 À savoir : tant que le projet n'a pas passé l'audit de conformité de l'API YouTube, les vidéos envoyées
 restent **privées**, et le quota par défaut ne permet que quelques uploads par jour. Le formulaire d'audit et
@@ -42,7 +46,8 @@ Extension Form »). En mode « Test », le jeton de connexion expire au bout de 
 
 1. developers.tiktok.com → *Manage apps* → crée une app.
 2. Ajoute le produit **Login Kit** et le produit **Content Posting API**, avec l'option **Direct Post**.
-3. Scopes : `user.info.basic` et `video.publish`.
+3. Scopes : `user.info.basic`, `video.publish` et `video.list` (lecture des vues/likes/commentaires de tes
+   vidéos pour `analytics` ; s'il n'apparaît pas, ajoute le produit **Display API**).
 4. Redirect URI : `https://<vps>/oauth/tiktok/callback`
 5. Copie *Client key* et *Client secret* → `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET`.
 
@@ -57,7 +62,8 @@ TikTok que dans ce cadre. Lis leurs règles avant de soumettre.
    *Paramètres* → *Type de compte*.
 2. developers.facebook.com → *Créer une app* → cas d'usage **Instagram API with Instagram Login**
    (« Gérer les messages et le contenu sur Instagram »).
-3. Permissions : `instagram_business_basic` et `instagram_business_content_publish`.
+3. Permissions : `instagram_business_basic`, `instagram_business_content_publish` et
+   `instagram_business_manage_insights` (vues des Reels pour `analytics`).
 4. *Paramètres de connexion professionnelle Instagram* → URL de redirection OAuth :
    `https://<vps>/oauth/instagram/callback`
 5. Copie l'*ID de l'app Instagram* et sa *clé secrète* → `INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET`.
@@ -86,6 +92,16 @@ sudo bash deploy/install-vps.sh clips.mondomaine.fr
    « connecter ». Ouvre-le dans un navigateur connecté au **bon** compte et accepte.
 2. La page de retour vérifie aussitôt le compte (nom, droits, quota) sans rien publier.
 3. Depuis le PC : `videocam check` refait la vérification pour tous les comptes.
+
+Statistiques (`analytics.enabled: true` dans `publisher.yaml`) : `videocam check`, `videocam status`, `/api/status`
+et le tableau de bord (colonne « Statistiques ») signalent tout ce qui les empêche, compte par compte :
+
+- `reconnexion nécessaire : droit video.list non accordé` (TikTok) ou `instagram_business_manage_insights`
+  (Instagram) : le compte a été connecté avant l'ajout de ce droit, ou tu l'as décoché. Rouvre le lien
+  « reconnecter » : les nouveaux droits sont demandés automatiquement ;
+- `clé YOUTUBE_API_KEY absente` : ajoute la clé API YouTube au `.env` du VPS puis redémarre le service ;
+- TikTok « métriques indisponibles » sur un job : tant que l'app n'a pas passé l'audit (posts `SELF_ONLY`), TikTok
+  ne renvoie pas d'identifiant public de la vidéo ; on garde son `publish_id` mais aucune statistique n'est lisible.
 
 ## 8. Premiers tests réels (avant de lancer l'automatique)
 

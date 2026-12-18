@@ -160,7 +160,7 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 | POST | `/api/jobs/{id}/retry` · `/cancel` | relancer un job · retirer un job de la file |
 | POST | `/api/accounts/{nom}/resume` · `/check` | lever la pause d'un compte · vérifier la connexion |
 | POST | `/api/accounts/{nom}/smoke-upload` | upload de test en privé hors file (`videocam smoke upload`) |
-| GET / POST | `/api/analytics` · `/api/analytics/refresh` | métriques vues/likes/commentaires et corrélation par score |
+| GET / POST | `/api/analytics` · `/api/analytics/refresh` | métriques vues/likes/commentaires et corrélation par score (YouTube : `YOUTUBE_API_KEY` ; TikTok : droit `video.list` ; Instagram : `instagram_business_manage_insights`) |
 | GET | `/media/{fichier}?exp=&sig=` | téléchargement sécurisé par URL signée temporaire (Instagram) ou session |
 | GET / POST | `/login` · `/logout` · `/dashboard` | connexion par cookie de session et tableau de bord interactif |
 

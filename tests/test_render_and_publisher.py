@@ -449,7 +449,7 @@ def test_analytics_sync_endpoints_and_dashboard(tmp_path, monkeypatch):
         j2 = server.publisher.store.add_job(c2, "yt-main")
         server.publisher.store.finish(j2, {"id": "yt_2", "url": "https://youtube.com/shorts/yt_2"}, 1)
 
-        monkeypatch.setattr(platforms, "fetch_metrics", lambda acc, rids, store: {
+        monkeypatch.setattr(platforms, "fetch_metrics", lambda acc, rids, store, **kw: {
             "yt_1": {"views": 15000, "likes": 1200, "comments": 85},
             "yt_2": {"views": 800, "likes": 40, "comments": 3},
         })

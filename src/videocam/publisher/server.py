@@ -372,26 +372,56 @@ class Publisher:
             bypass_cooldown=True,
         )
 
+    def youtube_api_key(self) -> str | None:
+        return os.environ.get(self.cfg.analytics.youtube_api_key_env) or None
+
+    def analytics_problem(self, account: AccountConfig) -> str | None:
+        """Problème de statistiques à afficher pour ce compte (droit manquant, dernière erreur), ou None."""
+        stored = self.store.account_state(account.name).get("analytics_error")
+        if not self.cfg.analytics.enabled:
+            return stored
+        ready = platforms.analytics_readiness(account, self.store, self.youtube_api_key())
+        return stored or (None if ready["ok"] else ready["detail"])
+
     def sync_analytics(self, now: float | None = None) -> int:
-        """Récupère et stocke les métriques des clips publiés récemment pour chaque compte actif."""
+        """Récupère et stocke les métriques des clips publiés récemment pour chaque compte actif.
+        Une erreur (droit manquant, clé absente...) est enregistrée par compte et visible dans /api/status."""
         now = now or self.clock()
         since = now - self.cfg.analytics.lookback_days * 86400
-        jobs = self.store.published_jobs_since(since)
         by_account: dict[str, list[tuple[int, str]]] = {}
-        for j in jobs:
+        for j in self.store.published_jobs_since(since):
+            account = self.cfg.account(j["account"])
+            if account is None or not account.enabled:
+                continue
             try:
                 res = json.loads(j["result"] or "{}")
             except ValueError:
                 continue
+            if res.get("metrics_unavailable"):
+                continue
+            if account.platform == "tiktok" and res.get("publish_id") and res.get("id") == res.get("publish_id"):
+                # ancien résultat : publish_id gardé faute d'identifiant public, TikTok n'a pas de stats dessus
+                self.store.mark_metrics_unavailable(j["id"], platforms.TIKTOK_NO_POST_ID)
+                continue
             rid = str(res.get("id") or "")
             if rid:
-                by_account.setdefault(j["account"], []).append((j["id"], rid))
+                by_account.setdefault(account.name, []).append((j["id"], rid))
         updated = 0
         for acc_name, pairs in by_account.items():
             account = self.cfg.account(acc_name)
-            if account is None or not account.enabled:
-                continue
-            metrics = platforms.fetch_metrics(account, [rid for _, rid in pairs], self.store)
+            assert account is not None
+            error: str | None = None
+            try:
+                metrics = platforms.fetch_metrics(account, [rid for _, rid in pairs], self.store,
+                                                  youtube_api_key=self.youtube_api_key())
+            except platforms.MetricsError as exc:
+                metrics, error = exc.partial, exc.user_message
+                log.warning("statistiques de %s indisponibles : %s", acc_name, error)
+                if self.cfg.notifications.notify_on_failure:
+                    self.notifier.send("analytics_error", f"Statistiques indisponibles sur {acc_name}", error,
+                                       key=f"analytics:{acc_name}",
+                                       details={"account": acc_name, "reconnect": exc.reconnect})
+            self.store.set_analytics_state(acc_name, error, checked_at=now)
             for job_id, rid in pairs:
                 m = metrics.get(rid)
                 if m is not None:
@@ -446,6 +476,15 @@ class Publisher:
             res = platforms.check_account(account, self.store)
             if res["ok"]:
                 self.store.resume_account(account.name)  # reconnecté : on lève une éventuelle pause
+            if self.cfg.analytics.enabled:
+                ready = platforms.analytics_readiness(account, self.store, self.youtube_api_key())
+                stored = self.store.account_state(account.name).get("analytics_error")
+                if ready["ok"] and stored:
+                    ready = {"ok": False, "detail": f"dernière récupération : {stored}",
+                             "reconnect": "reconnexion" in stored}
+                res["analytics"] = ready
+                if ready["reconnect"]:
+                    res.setdefault("connect", f"{self.cfg.public_base_url.rstrip('/')}/oauth/{account.name}/start")
         return {"account": account.name, "platform": account.platform, **res}
 
     def status(self) -> dict:
@@ -471,6 +510,7 @@ class Publisher:
                 "paused_until": state["paused_until"] if paused else None, "last_error": state["last_error"],
                 "next_slot": next_slot_time(a, datetime.fromtimestamp(now, self.zone(a))),
                 "last_published": self.store.last_published(a.name),
+                "analytics_error": self.analytics_problem(a) if connected or a.platform == "youtube" else None,
             })
         # Le PC ralentit seulement quand TOUS les comptes actifs ont assez de stock.
         return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts}
@@ -768,12 +808,19 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         else:
             state = "actif"
         mode_tag = " <small>(validation)</small>" if a.get("require_approval") else ""
+        an_err = a.get("analytics_error")
+        if an_err and "reconnexion" in an_err:
+            stats = f'<span class="warn">{esc(an_err)}</span> <a href="/oauth/{acc_name}/start">reconnecter</a>'
+        elif an_err:
+            stats = f'<span class="warn">{esc(an_err)}</span>'
+        else:
+            stats = "ok" if pub.cfg.analytics.enabled and a["connected"] else "—"
         rows.append(
             f"<tr><td>{acc_name}{mode_tag}</td><td>{a['platform']}</td><td>{state}</td>"
             f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a.get('pending_review', 0)}</td>"
             f"<td>{a['counts'].get('done', 0)}</td><td>{a['counts'].get('failed', 0)}</td>"
             f"<td>{_fmt_ts(a['next_slot'], zone)}</td><td>{esc(a['last_error'] or '')}</td>"
-            f"<td class=\"acts\">{' '.join(actions)}</td></tr>"
+            f"<td>{stats}</td><td class=\"acts\">{' '.join(actions)}</td></tr>"
         )
 
     jobs_list = pub.store.list_jobs(limit=60, status=status or None, account=account or None)
@@ -783,6 +830,10 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         cid = j["clip_id"]
         url = (j["result"] or {}).get("url")
         link = f'<a href="{esc(url)}" target="_blank">voir</a>' if url else ""
+        no_stats = (j["result"] or {}).get("metrics_unavailable")
+        if no_stats:
+            link += f' <span class="st" title="{esc(no_stats)}">métriques indisponibles</span>'
+
         preview = (
             f'<video controls preload="metadata" width="135" src="/media/{esc(j["file"])}"></video>'
             if not j.get("purged") and (pub.media_dir / j["file"]).is_file() else "—"
@@ -842,7 +893,7 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         ".st-pending_review{background:#fff3cd;color:#856404}.st-done{background:#d4edda;color:#155724}"
         ".st-failed,.st-rejected{background:#f8d7da;color:#721c24}.st-queued{background:#d1ecf1;color:#0c5460}"
         "details.edit{margin-top:6px}details.edit input,details.edit textarea{display:block;width:100%;margin:4px 0;padding:4px;box-sizing:border-box}"
-        "video{border-radius:6px;background:#000}"
+        "video{border-radius:6px;background:#000}.warn{color:#b26a00;font-weight:600}"
     )
     script = """<script>
 async function act(url){
@@ -882,6 +933,8 @@ async function saveClip(ev, clipId){
         '<button class="btn" onclick="act(\'/api/analytics/refresh\')">Rafraîchir analytics</button></div>'
         f"<p>Suivis : {analytics_summary['tracked']} · Vues : {analytics_summary['views']} · "
         f"Likes : {analytics_summary['likes']} · Commentaires : {analytics_summary['comments']}"
+        + (f" · Métriques indisponibles : {analytics_summary['unavailable']}" if analytics_summary.get("unavailable")
+           else "")
         + (f"<br><small>{buckets_html}</small>" if buckets_html else "")
         + "</p>"
         + (
@@ -897,7 +950,8 @@ async function saveClip(ev, clipId){
         f'<form method="post" action="/logout"><button class="btn" type="submit">Déconnexion</button></form></div>'
         f"<p>Stock minimal : {st['backlog_days']} jour(s)</p>"
         "<table><tr><th>Compte</th><th>Plateforme</th><th>État</th><th>En file</th><th>À valider</th>"
-        "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Actions</th></tr>"
+        "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Statistiques</th>"
+        "<th>Actions</th></tr>"
         + "".join(rows) + "</table>"
         + analytics_html
         + "<h2>Clips &amp; jobs</h2>"
@@ -942,6 +996,7 @@ def oauth_callback(platform: str, code: str = "", state: str = "", error: str = 
     token = platforms.exchange_code(account, code, _redirect_uri(pub, platform))
     pub.store.save_token(account.name, token)
     pub.store.resume_account(account.name)
+    pub.store.set_analytics_state(account.name, None)  # nouveaux droits : l'ancienne erreur ne vaut plus
     check = pub.check(account)
     who = html.escape(str(token.get("username") or account.name))
     verdict = "✅ prêt à publier" if check["ok"] else "⚠️ connecté mais pas encore utilisable"

@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS accounts_state (
     account       TEXT PRIMARY KEY,
     paused_until  REAL,
     last_error    TEXT,
-    updated_at    REAL NOT NULL
+    updated_at    REAL NOT NULL,
+    analytics_error      TEXT,          -- dernière erreur de récupération des statistiques (NULL = ok)
+    analytics_checked_at REAL
 );
 CREATE TABLE IF NOT EXISTS metrics (
     job_id      INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -119,6 +121,10 @@ class Store:
                           result, error, CASE status WHEN 'done' THEN updated_at END, ?, updated_at FROM jobs_v1""",
                 (now,))
             self.conn.execute("DROP TABLE jobs_v1")
+        state_cols = _columns(self.conn, "accounts_state")
+        for col, decl in (("analytics_error", "TEXT"), ("analytics_checked_at", "REAL")):
+            if col not in state_cols:
+                self.conn.execute(f"ALTER TABLE accounts_state ADD COLUMN {col} {decl}")
         if self._fernet is not None:
             self._encrypt_plaintext_tokens()
         self.conn.commit()
@@ -337,8 +343,18 @@ class Store:
         self._exec("UPDATE accounts_state SET paused_until=NULL, updated_at=? WHERE account=?", (time.time(), account))
 
     def account_state(self, account: str) -> dict:
-        rows = self._all("SELECT paused_until, last_error FROM accounts_state WHERE account=?", (account,))
-        return dict(rows[0]) if rows else {"paused_until": None, "last_error": None}
+        rows = self._all("""SELECT paused_until, last_error, analytics_error, analytics_checked_at
+                            FROM accounts_state WHERE account=?""", (account,))
+        return dict(rows[0]) if rows else {"paused_until": None, "last_error": None, "analytics_error": None,
+                                           "analytics_checked_at": None}
+
+    def set_analytics_state(self, account: str, error: str | None, checked_at: float | None = None) -> None:
+        now = time.time()
+        self._exec("""INSERT INTO accounts_state(account, analytics_error, analytics_checked_at, updated_at)
+                      VALUES (?,?,?,?)
+                      ON CONFLICT(account) DO UPDATE SET analytics_error=excluded.analytics_error,
+                        analytics_checked_at=excluded.analytics_checked_at, updated_at=excluded.updated_at""",
+                   (account, error, checked_at or now, now))
 
     # jetons ------------------------------------------------------------------
     def _encode_token(self, data: dict) -> str:
@@ -383,6 +399,17 @@ class Store:
                ORDER BY published_at DESC LIMIT ?""",
             (since, limit),
         )
+
+    def mark_metrics_unavailable(self, job_id: int, reason: str) -> None:
+        """Annote le résultat d'un job publié dont la plateforme ne donne pas de statistiques."""
+        with self._lock:
+            row = self.conn.execute("SELECT result FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return
+            res = json.loads(row["result"] or "{}")
+            res["metrics_unavailable"] = reason
+            self.conn.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(res), job_id))
+            self.conn.commit()
 
     def save_metrics(self, job_id: int, *, views: int, likes: int, comments: int,
                      fetched_at: float | None = None) -> None:
@@ -434,4 +461,7 @@ class Store:
                GROUP BY bucket
                ORDER BY bucket DESC"""
         )
-        return {**dict(totals), "by_score": [dict(b) for b in buckets]}
+        unavailable = self._all(
+            """SELECT COUNT(*) AS n FROM jobs WHERE status='done'
+               AND json_extract(result, '$.metrics_unavailable') IS NOT NULL""")[0]["n"]
+        return {**dict(totals), "unavailable": unavailable, "by_score": [dict(b) for b in buckets]}

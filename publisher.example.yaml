@@ -29,6 +29,8 @@ analytics:
   enabled: false                  # true = collecte périodique vues/likes/commentaires
   interval_hours: 6
   lookback_days: 30
+  youtube_api_key_env: YOUTUBE_API_KEY   # YouTube : clé API (statistiques publiques) ; TikTok : droit video.list ;
+                                         # Instagram : instagram_business_manage_insights (reconnexion si absent)
 
 accounts:
   - name: yt-main

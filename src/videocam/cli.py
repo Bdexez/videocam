@@ -200,6 +200,8 @@ def status(config: Path = ConfigOpt) -> None:
                    f" · échecs {a['counts'].get('failed', 0)} · prochain créneau {fmt(a['next_slot'])}")
         if a["last_error"]:
             typer.echo(f"    dernière erreur : {a['last_error']}")
+        if a.get("analytics_error"):
+            typer.echo(f"    statistiques : {a['analytics_error']}")
 
 
 @app.command()
@@ -214,6 +216,9 @@ def check(config: Path = ConfigOpt) -> None:
     results = Shipper(cfg.shipper).check()
     for r in results:
         typer.echo(f"{'✔' if r['ok'] else '✘'} {r['account']:<14} {r['platform']:<9} {r['detail']}")
+        stats = r.get("analytics")
+        if stats and not stats.get("ok"):
+            typer.echo(f"    ⚠ statistiques : {stats.get('detail')}")
         if r.get("connect"):
             typer.echo(f"    connecter : {r['connect']}")
     if not all(r["ok"] for r in results):
