@@ -1,5 +1,8 @@
 # videocam
 
+Nouveautés et mise à jour depuis la version du 13 décembre : [CHANGELOG.md](CHANGELOG.md) et
+[docs/MISE_A_JOUR.md](docs/MISE_A_JOUR.md).
+
 Pipeline automatique : surveille des chaînes YouTube (ou un dossier de tes propres vidéos), repère les
 meilleurs moments de chaque nouvelle vidéo, en fait des shorts verticaux sous-titrés et les publie sur
 **YouTube Shorts**, **TikTok** et **Instagram Reels**, sur autant de comptes que tu veux, sans intervention.
