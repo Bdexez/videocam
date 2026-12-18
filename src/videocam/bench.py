@@ -98,8 +98,9 @@ def _two_faces(n: int, fps: float) -> list[Sample]:
 
 def _spaced_words() -> list[Word]:
     """Mots séparés par des blancs de ~1,4 s et ~2,5 s (le second recouvre le vrai silence). Les durées
-    coupées ne sont pas des multiples de la période du son : la coupe crée un saut de phase (clic)."""
-    spans = [(0.5, 1.0), (1.1, 1.5), (2.93, 3.3), (3.4, 3.8), (3.9, 4.3), (4.4, 4.8), (4.9, 5.5), (8.03, 8.5),
+    coupées ne sont pas des multiples de la période du son, même alignées sur la grille des images (1/30 s) :
+    la coupe crée un saut de phase (clic)."""
+    spans = [(0.5, 1.0), (1.1, 1.5), (2.97, 3.3), (3.4, 3.8), (3.9, 4.3), (4.4, 4.8), (4.9, 5.5), (8.07, 8.5),
              (8.6, 9.0)]
     return [Word(a, b, f"mot{i}" + ("." if i in (1, 6, 8) else "")) for i, (a, b) in enumerate(spans)]
 
