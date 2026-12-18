@@ -69,6 +69,7 @@ videocam setup                              # assistant : .env, config.yaml, pub
 videocam doctor                             # ffmpeg, GPU, NVENC, police, disque, clés, VPS joignable
 videocam smoke llm                          # vrai appel à Claude sur une transcription fictive (tokens, coût)
 videocam smoke upload yt-main               # vrai upload de test, en privé, sur un compte du VPS
+videocam eval -m claude-sonnet-5-5 -m claude-haiku-5-5  # banc d'évaluation (docs/EVALUATION.md)
 videocam preview "https://www.youtube.com/watch?v=..."   # aperçu rapide en local sans envoyer au VPS
 videocam process "https://www.youtube.com/watch?v=..."   # traite une vidéo (URL ou fichier local)
 videocam run                                # mode automatique (arrêt propre SIGTERM/SIGINT)
@@ -190,7 +191,9 @@ src/videocam/
   config.py        configuration YAML (worker, publisher, comptes) + secrets par variables d'environnement
   ingest.py        yt-dlp : chaînes, métadonnées, heatmap, audio, sections ; sources locales
   transcribe.py    faster-whisper, mots horodatés, cache JSON
-  highlights.py    API Claude (sortie JSON structurée, streaming) + recalage sur les phrases
+  highlights.py    API Claude / OpenAI (sortie JSON structurée, streaming, cache) + recalage sur les phrases
+  evaluation.py    banc d'évaluation `videocam eval` (précision/rappel à IoU ≥ 0,5, coût, latence)
+  smoke.py         tests réels minimaux `videocam smoke llm|upload`
   reframe.py       suivi de visage YuNet via ffmpeg, plan de recadrage, split 2 intervenants
   subtitles.py     sous-titres ASS « mot actif » + accroche
   render.py        rendu ffmpeg une passe, NVENC/x264

@@ -23,3 +23,6 @@ publisher.yaml
 .env
 cookies.txt
 client_secret*.json
+
+# Rapports du banc d evaluation
+eval/results/

@@ -77,7 +77,7 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 1 : analytics fonctionnelles (scopes, clé API YouTube, erreurs visibles dans status/check/dashboard, TikTok sans identifiant public)
 - [x] Lot 2 : mode TikTok « inbox » (brouillons à finaliser dans l'appli, légende à coller, stats après publication)
 - [x] Lot 3 : sélection IA — prompt caching effectif, tarifs en config, grille de notation, fenêtres et re-classement, provider OpenAI
-- [ ] Lot 4 : banc d'évaluation `videocam eval`
+- [x] Lot 4 : banc d'évaluation `videocam eval` (jeu d'exemple fictif, guide docs/EVALUATION.md)
 - [ ] Lot 5 : recadrage par plans, seuils relatifs, jump-cuts sur les mots, diarisation optionnelle
 - [ ] Lot 6 : validation des MP4, secrets séparés, droits par source, services systemd durcis
 - [ ] Lot 7 : textes par plateforme générés dans le même appel

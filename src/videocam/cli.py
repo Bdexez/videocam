@@ -312,6 +312,43 @@ def smoke_upload(account: str = typer.Argument(..., help="nom du compte dans pub
         raise typer.Exit(1)
 
 
+@app.command("eval")
+def eval_cmd(dataset: Path = typer.Option(Path("eval/dataset.yaml"), "--dataset", "-d", help="jeu de données YAML"),
+             config: Path = ConfigOpt,
+             model: list[str] | None = typer.Option(None, "--model", "-m", help="modèle(s) à comparer (répétable)"),
+             effort: list[str] | None = typer.Option(None, "--effort", "-e", help="effort(s) à comparer (répétable)"),
+             provider: str | None = typer.Option(None, help="surcharge highlights.provider"),
+             iou: float = typer.Option(0.5, "--iou", min=0.05, max=1.0, help="seuil d'IoU pour compter un moment trouvé"),
+             out: Path | None = typer.Option(None, "--out", "-o", help="rapport JSON (défaut : <jeu>/results/<date>.json)"),
+             verbose: bool = False) -> None:
+    """Banc d'évaluation : précision/rappel (IoU), IoU moyen, nb de clips, coût et latence par variante."""
+    import json
+    from datetime import datetime
+    from itertools import product
+
+    from .config import HighlightsConfig, WorkerConfig, load_worker_config
+    from .evaluation import Variant, format_table, load_dataset, run_eval
+
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = load_worker_config(config) if config.exists() else WorkerConfig()
+    data = load_dataset(dataset)
+    base = cfg.highlights.model_dump() | ({"provider": provider} if provider else {})
+    variants = []
+    for m, e in product(model or [base["model"]], effort or [base["effort"]]):
+        hl = HighlightsConfig.model_validate(base | {"model": m, "effort": e})
+        variants.append(Variant(f"{hl.provider}/{m}/{e}", hl))
+    typer.echo(f"• {len(data.videos)} vidéo(s) × {len(variants)} variante(s)")
+    report = run_eval(data, variants, cfg, threshold=iou, log=typer.echo)
+    report["dataset"] = str(dataset)
+    typer.echo("")
+    typer.echo(format_table(report))
+    dest = out or dataset.parent / "results" / f"{datetime.now():%Y%m%d-%H%M%S}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    typer.echo(f"\nrapport : {dest}")
+
+
 @app.command("auth-youtube")
 def auth_youtube(client_secrets: Path = typer.Argument(..., help="client_secret_xxx.json (OAuth « Application de bureau »)")) -> None:
     """Ancien mode : connexion YouTube en local, affiche le refresh token à mettre sur le VPS.
