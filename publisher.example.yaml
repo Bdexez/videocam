@@ -23,6 +23,7 @@ notifications:
   notify_on_pause: true
   notify_on_failure: true
   notify_on_empty_queue: true
+  notify_on_tiktok_draft: true    # mode inbox : brouillon prêt + légende à coller
   daily_summary_hour: null        # ex. 21 pour un résumé quotidien à 21h
 
 analytics:
@@ -42,6 +43,7 @@ accounts:
 
   - name: tiktok-main
     platform: tiktok
+    tiktok_mode: direct           # direct | inbox (brouillon à finaliser dans l'appli, droit video.upload)
     privacy_level: SELF_ONLY      # seul niveau accepté tant que l'app n'a pas passé l'audit TikTok
     slots: ["08:00", "12:00", "17:00", "19:30", "22:00"]   # ou des créneaux explicites
     max_per_day: 5

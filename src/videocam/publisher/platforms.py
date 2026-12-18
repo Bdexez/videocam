@@ -157,21 +157,29 @@ def publish_youtube(path: Path, texts: dict, account: AccountConfig, store: Stor
 # =============================================================================== TikTok
 
 TIKTOK_API = "https://open.tiktokapis.com"
-TIKTOK_SCOPES = "user.info.basic,video.publish,video.list"
+TIKTOK_SCOPES = "user.info.basic,video.publish,video.list"           # mode direct
+TIKTOK_INBOX_SCOPES = "user.info.basic,video.upload,video.list"      # mode brouillon (inbox)
+TIKTOK_POST_SCOPE = {"direct": "video.publish", "inbox": "video.upload"}
 TIKTOK_METRICS_SCOPE = "video.list"          # Display API : /v2/video/query/ (vues, likes, commentaires)
+TIKTOK_INBOX_MAX_PENDING = 5                 # brouillons non publiés au plus par 24 h (sinon 403)
 TIKTOK_ACCOUNT_ERRORS = {
     "spam_risk_too_many_posts": 6 * 3600,
     "spam_risk_user_banned_from_posting": 24 * 3600,
     "reached_active_user_cap": 6 * 3600,
     "rate_limit_exceeded": 1800,
     "unaudited_client_can_only_post_to_private_accounts": 24 * 3600,
+    "spam_risk_too_many_pending_share": 6 * 3600,   # inbox : 5 brouillons pas encore publiés sur 24 h
 }
 TIKTOK_AUTH_ERRORS = {"access_token_invalid", "scope_not_authorized", "scope_permission_missed"}
 TIKTOK_NO_POST_ID = "pas d'identifiant public TikTok (app non auditée ou post privé)"
 
 
-def tiktok_authorize_url(redirect_uri: str, state: str) -> str:
-    params = {"client_key": require_env("TIKTOK_CLIENT_KEY"), "scope": TIKTOK_SCOPES,
+def tiktok_scopes(account: AccountConfig) -> str:
+    return TIKTOK_INBOX_SCOPES if account.tiktok_mode == "inbox" else TIKTOK_SCOPES
+
+
+def tiktok_authorize_url(redirect_uri: str, state: str, scopes: str = TIKTOK_SCOPES) -> str:
+    params = {"client_key": require_env("TIKTOK_CLIENT_KEY"), "scope": scopes,
               "response_type": "code", "redirect_uri": redirect_uri, "state": state}
     return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(params)
 
@@ -242,12 +250,31 @@ def tiktok_chunks(size: int) -> tuple[int, int]:
     return chunk, size // chunk
 
 
+def _tiktok_upload_chunks(path: Path, upload_url: str, size: int, chunk_size: int, total_chunks: int) -> None:
+    with path.open("rb") as f:
+        for i in range(total_chunks):
+            first = i * chunk_size
+            last = size - 1 if i == total_chunks - 1 else first + chunk_size - 1
+            f.seek(first)
+            data = f.read(last - first + 1)
+            r = httpx.put(upload_url, content=data, timeout=300, headers={
+                "Content-Type": "video/mp4", "Content-Length": str(len(data)),
+                "Content-Range": f"bytes {first}-{last}/{size}"})
+            if r.status_code not in (200, 201, 206):
+                raise RuntimeError(f"upload TikTok morceau {i + 1}/{total_chunks} : {r.status_code} {r.text[:300]}")
+
+
+def _tiktok_headers(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
+
+
 def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store, duration: float = 0.0) -> dict:
+    if account.tiktok_mode == "inbox":
+        return publish_tiktok_inbox(path, texts, account, store)
     token = _tiktok_access_token(account, store)
     size = path.stat().st_size
     chunk_size, total_chunks = tiktok_chunks(size)
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}
-    with httpx.Client(base_url=TIKTOK_API, headers=headers, timeout=60) as client:
+    with httpx.Client(base_url=TIKTOK_API, headers=_tiktok_headers(token), timeout=60) as client:
         creator = _tiktok_post(client, "/v2/post/publish/creator_info/query/", {})
         options = creator.get("privacy_level_options") or []
         if options and account.privacy_level not in options:
@@ -268,18 +295,7 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
                             "chunk_size": chunk_size, "total_chunk_count": total_chunks},
         })
         publish_id, upload_url = init["publish_id"], init["upload_url"]
-
-        with path.open("rb") as f:
-            for i in range(total_chunks):
-                first = i * chunk_size
-                last = size - 1 if i == total_chunks - 1 else first + chunk_size - 1
-                f.seek(first)
-                data = f.read(last - first + 1)
-                r = httpx.put(upload_url, content=data, timeout=300, headers={
-                    "Content-Type": "video/mp4", "Content-Length": str(len(data)),
-                    "Content-Range": f"bytes {first}-{last}/{size}"})
-                if r.status_code not in (200, 201, 206):
-                    raise RuntimeError(f"upload TikTok morceau {i + 1}/{total_chunks} : {r.status_code} {r.text[:300]}")
+        _tiktok_upload_chunks(path, upload_url, size, chunk_size, total_chunks)
 
         deadline = time.time() + 600
         while time.time() < deadline:
@@ -296,6 +312,43 @@ def publish_tiktok(path: Path, texts: dict, account: AccountConfig, store: Store
                 raise PermanentError(f"TikTok a rejeté la vidéo : {status.get('fail_reason')}")
             time.sleep(5)
     raise RuntimeError(f"TikTok : traitement toujours en cours après 10 min (publish_id={publish_id})")
+
+
+def publish_tiktok_inbox(path: Path, texts: dict, account: AccountConfig, store: Store) -> dict:
+    """Mode « inbox » : le clip est déposé dans les brouillons du créateur (notification dans l'appli),
+    qui ajoute la légende, choisit la visibilité et publie. L'API n'accepte ni titre ni confidentialité :
+    la légende est renvoyée dans le résultat pour être copiée depuis le tableau de bord ou la notification."""
+    token = _tiktok_access_token(account, store)
+    size = path.stat().st_size
+    chunk_size, total_chunks = tiktok_chunks(size)
+    with httpx.Client(base_url=TIKTOK_API, headers=_tiktok_headers(token), timeout=60) as client:
+        init = _tiktok_post(client, "/v2/post/publish/inbox/video/init/", {
+            "source_info": {"source": "FILE_UPLOAD", "video_size": size,
+                            "chunk_size": chunk_size, "total_chunk_count": total_chunks},
+        })
+        publish_id, upload_url = init["publish_id"], init["upload_url"]
+        _tiktok_upload_chunks(path, upload_url, size, chunk_size, total_chunks)
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            status = _tiktok_post(client, "/v2/post/publish/status/fetch/", {"publish_id": publish_id})
+            state = status.get("status")
+            if state in ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"):
+                post_ids = status.get("publicaly_available_post_id") or []
+                if post_ids:  # le créateur a déjà publié depuis l'appli
+                    return {"id": str(post_ids[0]), "publish_id": publish_id, "mode": "inbox", "draft": False}
+                return {"id": None, "publish_id": publish_id, "mode": "inbox", "draft": True,
+                        "caption": texts["caption"][:2200]}
+            if state == "FAILED":
+                raise PermanentError(f"TikTok a rejeté le brouillon : {status.get('fail_reason')}")
+            time.sleep(5)
+    raise RuntimeError(f"TikTok : brouillon toujours en traitement après 10 min (publish_id={publish_id})")
+
+
+def tiktok_publish_status(account: AccountConfig, store: Store, publish_id: str) -> dict:
+    """État d'un envoi (droit video.publish ou video.upload) : statut, identifiants publics, raison d'échec."""
+    token = _tiktok_access_token(account, store)
+    with httpx.Client(base_url=TIKTOK_API, headers=_tiktok_headers(token), timeout=30) as client:
+        return _tiktok_post(client, "/v2/post/publish/status/fetch/", {"publish_id": publish_id})
 
 
 # =============================================================================== Instagram
@@ -452,10 +505,11 @@ def check_account(account: AccountConfig, store: Store) -> dict:
             except RefreshError as exc:
                 raise AccountError(f"jeton YouTube refusé : {exc}", reconnect=True) from exc
             return {"ok": True, "detail": "jeton YouTube valide (droit d'upload)"}
+        if account.platform == "tiktok" and account.tiktok_mode == "inbox":
+            return _check_tiktok_inbox(account, store)
         if account.platform == "tiktok":
             token = _tiktok_access_token(account, store)
-            with httpx.Client(base_url=TIKTOK_API, timeout=30, headers={
-                    "Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"}) as c:
+            with httpx.Client(base_url=TIKTOK_API, timeout=30, headers=_tiktok_headers(token)) as c:
                 info = _tiktok_post(c, "/v2/post/publish/creator_info/query/", {})
             options = info.get("privacy_level_options") or []
             ok = not options or account.privacy_level in options
@@ -478,9 +532,33 @@ def check_account(account: AccountConfig, store: Store) -> dict:
         return {"ok": False, "detail": str(exc)}
 
 
-def authorize_url(platform: str, redirect_uri: str, state: str) -> str:
-    return {"youtube": youtube_authorize_url, "tiktok": tiktok_authorize_url,
-            "instagram": instagram_authorize_url}[platform](redirect_uri, state)
+def _check_tiktok_inbox(account: AccountConfig, store: Store) -> dict:
+    """Mode inbox : creator_info demande video.publish, on vérifie le droit video.upload et le profil."""
+    scopes = granted_scopes(account, store) or set()
+    if "video.upload" not in scopes:
+        raise AccountError("reconnexion nécessaire : droit video.upload (brouillons) non accordé", reconnect=True)
+    token = _tiktok_access_token(account, store)
+    with httpx.Client(base_url=TIKTOK_API, timeout=30, headers=_tiktok_headers(token)) as c:
+        r = c.get("/v2/user/info/", params={"fields": "open_id,display_name"})
+    body = r.json() if r.content else {}
+    err = body.get("error") or {}
+    if r.status_code >= 400 or err.get("code") not in (None, "ok"):
+        raise AccountError(f"profil TikTok illisible : {r.status_code} {err.get('code')} {err.get('message')}",
+                           reconnect=r.status_code == 401 or err.get("code") in TIKTOK_AUTH_ERRORS)
+    user = (body.get("data") or {}).get("user") or {}
+    detail = (f"{user.get('display_name') or user.get('open_id')} · mode brouillon (inbox) : "
+              "les clips arrivent dans l'appli TikTok, à finaliser et publier à la main")
+    if account.max_per_day > TIKTOK_INBOX_MAX_PENDING:
+        detail += (f" · max_per_day={account.max_per_day} > {TIKTOK_INBOX_MAX_PENDING} brouillons en attente "
+                   "permis par TikTok sur 24 h")
+    return {"ok": True, "detail": detail}
+
+
+def authorize_url(account: AccountConfig, redirect_uri: str, state: str) -> str:
+    if account.platform == "tiktok":
+        return tiktok_authorize_url(redirect_uri, state, tiktok_scopes(account))
+    return {"youtube": youtube_authorize_url,
+            "instagram": instagram_authorize_url}[account.platform](redirect_uri, state)
 
 
 def exchange_code(account: AccountConfig, code: str, redirect_uri: str) -> dict:

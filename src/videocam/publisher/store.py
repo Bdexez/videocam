@@ -400,6 +400,19 @@ class Store:
             (since, limit),
         )
 
+    def update_result(self, job_id: int, updates: dict, drop: tuple[str, ...] = ()) -> None:
+        """Met à jour le résultat JSON d'un job publié (ex. brouillon TikTok publié depuis l'appli)."""
+        with self._lock:
+            row = self.conn.execute("SELECT result FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return
+            res = json.loads(row["result"] or "{}")
+            for key in drop:
+                res.pop(key, None)
+            res.update(updates)
+            self.conn.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(res), job_id))
+            self.conn.commit()
+
     def mark_metrics_unavailable(self, job_id: int, reason: str) -> None:
         """Annote le résultat d'un job publié dont la plateforme ne donne pas de statistiques."""
         with self._lock:

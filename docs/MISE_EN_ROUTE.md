@@ -56,6 +56,32 @@ Extension Form »). En mode « Test », le jeton de connexion expire au bout de 
 où l'utilisateur consent explicitement à chaque envoi : l'envoi entièrement automatique n'est accepté par
 TikTok que dans ce cadre. Lis leurs règles avant de soumettre.
 
+### Mode « brouillon » (inbox) : tu finalises dans l'appli
+
+Par compte, `tiktok_mode: inbox` dans `publisher.yaml` remplace la publication directe par un dépôt dans les
+brouillons du créateur. TikTok envoie une notification dans l'appli : tu ouvres le brouillon, tu colles la
+légende, tu choisis la visibilité et tu publies. C'est la voie à prendre tant que l'app n'a pas passé l'audit
+ou si tu veux garder la main sur chaque publication.
+
+```yaml
+  - name: tiktok-main
+    platform: tiktok
+    tiktok_mode: inbox            # direct (défaut) | inbox
+    slots: ["12:00", "18:30"]
+    max_per_day: 2                # TikTok refuse au-delà de 5 brouillons non publiés sur 24 h
+```
+
+- Côté app TikTok : ajoute le scope **`video.upload`** (produit Content Posting API, option *Upload*). Le mode
+  inbox demande `user.info.basic,video.upload,video.list` au lieu de `video.publish` : après être passé en
+  inbox, **reconnecte le compte** (`videocam check` l'indique : « droit video.upload non accordé »).
+- L'API d'envoi en brouillon n'accepte ni légende ni confidentialité : la légende préparée (titre,
+  description, hashtags, suffixe) s'affiche dans le tableau de bord (« Légende à coller ») et part en
+  notification Discord/Telegram si elles sont configurées (`notifications.notify_on_tiktok_draft`).
+- Le job passe en `done` dès que TikTok a déposé le brouillon. Une fois que tu l'as publié depuis l'appli et
+  qu'il est public, la synchronisation des statistiques récupère son identifiant et ses vues ; un brouillon
+  abandonné est marqué « métriques indisponibles ».
+- `videocam smoke upload tiktok-main` dépose un brouillon de test : ne le publie pas, supprime-le.
+
 ## 5. App Instagram (Meta for Developers)
 
 1. Le compte Instagram doit être **professionnel** (Créateur ou Entreprise) : dans l'app Instagram,

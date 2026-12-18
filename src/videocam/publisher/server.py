@@ -213,7 +213,11 @@ class Publisher:
                 texts = {"caption": f"{SMOKE_TITLE}\n\n{SMOKE_DESCRIPTION}"}
                 res = platforms.publish_tiktok(path, texts, account.model_copy(update={"privacy_level": "SELF_ONLY"}),
                                                self.store, duration=6.0)
-                detail = f"vidéo envoyée en SELF_ONLY (visible par toi seul), id {res['id']}"
+                if account.tiktok_mode == "inbox":
+                    detail = (f"brouillon déposé dans l'appli TikTok (publish_id {res['publish_id']}) : "
+                              "ne le publie pas, supprime-le")
+                else:
+                    detail = f"vidéo envoyée en SELF_ONLY (visible par toi seul), publish_id {res['publish_id']}"
             elif account.platform == "instagram":
                 texts = {"caption": f"{SMOKE_TITLE}\n\n{SMOKE_DESCRIPTION}"}
                 res = platforms.publish_instagram(self.sign_media_url(file_name), texts, account, self.store,
@@ -295,7 +299,18 @@ class Publisher:
         else:
             self.store.finish(job["id"], result, attempts, published_at=self.clock())
             self.store.pause_account(account.name, 0, None)
-            log.info("publié sur %s : %s", account.name, result.get("url") or result.get("id"))
+            if result.get("draft"):
+                log.info("brouillon TikTok envoyé sur %s (publish_id %s) : à finaliser dans l'appli",
+                         account.name, result.get("publish_id"))
+                if self.cfg.notifications.notify_on_tiktok_draft:
+                    self.notifier.send(
+                        "tiktok_draft", f"Brouillon TikTok prêt sur {account.name}",
+                        "Ouvre la notification dans l'appli TikTok pour publier. Légende à coller :\n\n"
+                        + str(result.get("caption") or ""),
+                        key=f"draft:{job['id']}", details={"account": account.name, "job_id": job["id"]},
+                        bypass_cooldown=True)
+            else:
+                log.info("publié sur %s : %s", account.name, result.get("url") or result.get("id"))
 
     def tick(self, now: float | None = None) -> list[int]:
         """Un tour du planificateur. Renvoie les ids des jobs lancés."""
@@ -383,6 +398,24 @@ class Publisher:
         ready = platforms.analytics_readiness(account, self.store, self.youtube_api_key())
         return stored or (None if ready["ok"] else ready["detail"])
 
+    def _refresh_tiktok_draft(self, account: AccountConfig, job_id: int, res: dict) -> dict:
+        """Brouillon TikTok (inbox) : le créateur l'a-t-il publié depuis l'appli ? Si oui, on récupère
+        l'identifiant public pour les statistiques ; s'il l'a abandonné, on le note."""
+        try:
+            st = platforms.tiktok_publish_status(account, self.store, str(res.get("publish_id")))
+        except Exception as exc:
+            log.info("état du brouillon TikTok %s illisible : %s", res.get("publish_id"), exc)
+            return res
+        post_ids = st.get("publicaly_available_post_id") or []
+        if post_ids:
+            self.store.update_result(job_id, {"id": str(post_ids[0]), "draft": False}, drop=("caption",))
+            return {**res, "id": str(post_ids[0]), "draft": False}
+        if st.get("status") == "FAILED":
+            reason = f"brouillon TikTok abandonné ou refusé ({st.get('fail_reason')})"
+            self.store.mark_metrics_unavailable(job_id, reason)
+            return {**res, "metrics_unavailable": reason}
+        return res
+
     def sync_analytics(self, now: float | None = None) -> int:
         """Récupère et stocke les métriques des clips publiés récemment pour chaque compte actif.
         Une erreur (droit manquant, clé absente...) est enregistrée par compte et visible dans /api/status."""
@@ -399,6 +432,10 @@ class Publisher:
                 continue
             if res.get("metrics_unavailable"):
                 continue
+            if res.get("draft") and account.platform == "tiktok":
+                res = self._refresh_tiktok_draft(account, j["id"], res)
+                if res.get("draft") or res.get("metrics_unavailable"):
+                    continue
             if account.platform == "tiktok" and res.get("publish_id") and res.get("id") == res.get("publish_id"):
                 # ancien résultat : publish_id gardé faute d'identifiant public, TikTok n'a pas de stats dessus
                 self.store.mark_metrics_unavailable(j["id"], platforms.TIKTOK_NO_POST_ID)
@@ -467,6 +504,7 @@ class Publisher:
 
     # ------------------------------------------------------------------ état
     def check(self, account: AccountConfig) -> dict:
+        res: dict
         if not platforms.env_ready(account.platform):
             res = {"ok": False, "detail": f"identifiants de l'app {account.platform} absents du .env du VPS"}
         elif not platforms.is_connected(account, self.store):
@@ -476,6 +514,8 @@ class Publisher:
             res = platforms.check_account(account, self.store)
             if res["ok"]:
                 self.store.resume_account(account.name)  # reconnecté : on lève une éventuelle pause
+            elif "reconnexion" in str(res["detail"]):
+                res["connect"] = f"{self.cfg.public_base_url.rstrip('/')}/oauth/{account.name}/start"
             if self.cfg.analytics.enabled:
                 ready = platforms.analytics_readiness(account, self.store, self.youtube_api_key())
                 stored = self.store.account_state(account.name).get("analytics_error")
@@ -502,6 +542,7 @@ class Publisher:
                 backlogs.append(days)
             accounts.append({
                 "name": a.name, "platform": a.platform, "enabled": a.enabled, "connected": connected,
+                "tiktok_mode": a.tiktok_mode if a.platform == "tiktok" else None,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -808,6 +849,8 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         else:
             state = "actif"
         mode_tag = " <small>(validation)</small>" if a.get("require_approval") else ""
+        if a.get("tiktok_mode") == "inbox":
+            mode_tag += ' <small title="brouillons à finaliser dans l\'appli TikTok">(brouillons)</small>'
         an_err = a.get("analytics_error")
         if an_err and "reconnexion" in an_err:
             stats = f'<span class="warn">{esc(an_err)}</span> <a href="/oauth/{acc_name}/start">reconnecter</a>'
@@ -833,6 +876,11 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
         no_stats = (j["result"] or {}).get("metrics_unavailable")
         if no_stats:
             link += f' <span class="st" title="{esc(no_stats)}">métriques indisponibles</span>'
+        if (j["result"] or {}).get("draft"):
+            link += (' <span class="st st-pending_review">brouillon TikTok : à publier depuis l\'appli</span>'
+                     '<details class="edit"><summary>Légende à coller</summary>'
+                     f'<textarea rows="4" readonly onclick="this.select()">{esc(j["result"].get("caption") or "")}'
+                     '</textarea></details>')
 
         preview = (
             f'<video controls preload="metadata" width="135" src="/media/{esc(j["file"])}"></video>'
@@ -982,7 +1030,7 @@ def oauth_start(name: str, request: Request, pub: Publisher = Depends(get_publis
         raise HTTPException(400, f"identifiants de l'app {account.platform} absents de l'environnement du VPS")
     state = secrets.token_urlsafe(24)
     pub.store.save_state(state, account.name)
-    return RedirectResponse(platforms.authorize_url(account.platform, _redirect_uri(pub, account.platform), state))
+    return RedirectResponse(platforms.authorize_url(account, _redirect_uri(pub, account.platform), state))
 
 
 @app.get("/oauth/{platform}/callback", response_class=HTMLResponse)

@@ -133,7 +133,8 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 - **TikTok** : tant que l'app n'a pas passé l'audit TikTok, toutes les publications sont privées
   (`SELF_ONLY`), au maximum 5 comptes par 24 h, et ces comptes doivent être en privé. L'audit vérifie
   l'usage prévu et l'expérience de publication, qui demande notamment le consentement explicite de
-  l'utilisateur avant chaque envoi.
+  l'utilisateur avant chaque envoi. Le mode `tiktok_mode: inbox` dépose les clips dans les brouillons de
+  l'appli TikTok (droit `video.upload`, 5 brouillons en attente au plus sur 24 h) : tu les publies à la main.
 - **YouTube** : les vidéos envoyées par un projet Google Cloud non vérifié (créé après juillet 2020)
   restent privées jusqu'à un audit de conformité. Le quota d'API par défaut ne permet que quelques uploads
   par jour : demande une extension de quota à Google si tu vises plus.

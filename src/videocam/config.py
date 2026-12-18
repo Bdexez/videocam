@@ -292,7 +292,10 @@ class AccountConfig(PlatformSchedule):
     category_id: str = "24"               # Entertainment
     add_shorts_tag: bool = True
     refresh_token_env: str | None = None  # ancien mode : refresh token lu dans l'environnement
-    # TikTok — tant que l'app n'a pas passé l'audit, seul SELF_ONLY est accepté.
+    # TikTok — tant que l'app n'a pas passé l'audit, seul SELF_ONLY est accepté (mode direct).
+    # "inbox" : le clip arrive dans les brouillons du créateur, qui finalise et publie dans l'appli TikTok
+    # (droit video.upload, 5 brouillons en attente au plus par 24 h ; privacy_level et disable_* ignorés).
+    tiktok_mode: Literal["direct", "inbox"] = "direct"
     privacy_level: Literal["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR",
                            "PUBLIC_TO_EVERYONE"] = "SELF_ONLY"
     disable_comment: bool = False
@@ -311,6 +314,7 @@ class YouTubePublish(PlatformSchedule):
 
 
 class TikTokPublish(PlatformSchedule):
+    tiktok_mode: Literal["direct", "inbox"] = "direct"
     privacy_level: Literal["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR",
                            "PUBLIC_TO_EVERYONE"] = "SELF_ONLY"
     disable_comment: bool = False
@@ -333,6 +337,7 @@ class NotificationConfig(BaseModel):
     notify_on_pause: bool = True
     notify_on_failure: bool = True
     notify_on_empty_queue: bool = True
+    notify_on_tiktok_draft: bool = True   # brouillon TikTok (mode inbox) prêt : légende à coller dans l'appli
     failure_threshold: int = Field(default=3, ge=1)
     cooldown_minutes: int = Field(default=60, ge=1)
     daily_summary_hour: int | None = Field(default=None, ge=0, le=23)

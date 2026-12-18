@@ -77,7 +77,8 @@ def test_publisher_smoke_upload_forces_private(tmp_path, monkeypatch):
     seen: dict = {}
     monkeypatch.setattr(platforms, "publish_youtube", lambda p, t, a, s: seen.update(yt=a.privacy) or {"id": "y1"})
     monkeypatch.setattr(platforms, "publish_tiktok",
-                        lambda p, t, a, s, duration=0: seen.update(tt=a.privacy_level) or {"id": "t1"})
+                        lambda p, t, a, s, duration=0: seen.update(tt=a.privacy_level) or {"id": "t1",
+                                                                                        "publish_id": "p1"})
     monkeypatch.setattr(platforms, "publish_instagram",
                         lambda url, t, a, s, publish=True: seen.update(ig=publish, url=url) or {"id": "c1"})
     (pub.media_dir / "f.mp4").write_bytes(FAKE_MP4)
