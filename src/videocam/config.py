@@ -1,7 +1,8 @@
 """Configuration : un fichier YAML par machine (worker sur le PC, publisher sur le VPS).
 
 Les secrets ne sont jamais dans le YAML : ils viennent des variables d'environnement
-(ANTHROPIC_API_KEY, VIDEOCAM_TOKEN, YOUTUBE_*, TIKTOK_*, INSTAGRAM_*).
+(ANTHROPIC_API_KEY, VIDEOCAM_API_TOKEN / VIDEOCAM_DASHBOARD_PASSWORD / VIDEOCAM_SIGNING_KEY, ou à défaut
+VIDEOCAM_TOKEN, YOUTUBE_*, TIKTOK_*, INSTAGRAM_*).
 """
 
 from __future__ import annotations
@@ -39,15 +40,41 @@ class SourceOptions(BaseModel):
     accounts: list[str] | None = None     # comptes cibles sur le VPS (None = shipper.accounts)
 
 
+Rights = Literal["own", "clipping_program", "permission"]
+RIGHTS_HELP = ("own (tes propres vidéos), clipping_program (programme de clipping du créateur) "
+               "ou permission (autorisation écrite du créateur)")
+
+
+def _require_rights(data, label: str):
+    if isinstance(data, dict) and not data.get("rights"):
+        where = data.get("url") or data.get("path") or "?"
+        raise ValueError(f"{label} {where} : champ `rights` obligatoire, sur quoi reposent tes droits de "
+                         f"publication ? {RIGHTS_HELP}")
+    return data
+
+
 class Channel(SourceOptions):
     url: str                              # chaîne, onglet /videos /streams /podcasts, ou playlist
     name: str | None = None
+    rights: Rights                        # obligatoire : une source sans droits déclarés est refusée
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rights_declared(cls, data):
+        return _require_rights(data, "source")
 
 
 class LocalSource(SourceOptions):
     """Dossier surveillé : chaque nouvelle vidéo déposée est découpée (tes propres contenus)."""
 
     path: Path
+    rights: Rights
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rights_declared(cls, data):
+        return _require_rights(data, "dossier")
+
     patterns: list[str] = Field(default_factory=lambda: ["*.mp4", "*.mkv", "*.mov", "*.webm"])
     min_age_s: int = 60                   # attend que le fichier ne bouge plus (copie en cours)
 
@@ -300,6 +327,23 @@ class RenderConfig(BaseModel):
     bg_music_ducking: bool = True
 
 
+class PlatformLimits(BaseModel):
+    """Contraintes d'un MP4 avant envoi (vérifiées avec ffprobe)."""
+
+    min_duration_s: float = Field(default=0.0, ge=0.0)
+    max_duration_s: float | None = Field(default=None, gt=0.0)
+    max_size_mb: float | None = Field(default=None, gt=0.0)
+
+
+# Décembre 2026 : Shorts ≤ 3 min ; TikTok ≤ 10 min (le plafond réel du compte est vérifié au moment de publier) ;
+# Reels via l'API : 3 s à 15 min, ≤ 300 Mo.
+DEFAULT_PLATFORM_LIMITS: dict[str, PlatformLimits] = {
+    "youtube": PlatformLimits(max_duration_s=180),
+    "tiktok": PlatformLimits(min_duration_s=3, max_duration_s=600, max_size_mb=4096),
+    "instagram": PlatformLimits(min_duration_s=3, max_duration_s=900, max_size_mb=300),
+}
+
+
 class ShipperConfig(BaseModel):
     vps_url: str | None = None            # ex. https://clips.mondomaine.fr ; None = pas d'envoi
     token_env: str = "VIDEOCAM_TOKEN"
@@ -310,6 +354,10 @@ class ShipperConfig(BaseModel):
     # Contre-pression : on ne lance pas de nouvelle vidéo si la file du VPS couvre déjà
     # plus de `max_backlog_days` jours de publications. 0 = désactivé.
     max_backlog_days: float = Field(default=4.0, ge=0.0)
+    # Chaque MP4 rendu est vérifié (1080x1920 selon render, H.264 + AAC, durée et taille par plateforme)
+    validate_output: bool = True
+    platform_limits: dict[str, PlatformLimits] = Field(
+        default_factory=lambda: {k: v.model_copy() for k, v in DEFAULT_PLATFORM_LIMITS.items()})
 
     def targets(self, override: list[str] | None = None) -> list[str]:
         return list(override if override is not None else (self.accounts or self.platforms or []))
@@ -430,6 +478,7 @@ class AnalyticsConfig(BaseModel):
 
 class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
+    login_attempts_per_minute: int = Field(default=5, ge=1)  # échecs de connexion tolérés par IP et par minute
     public_base_url: str = "https://clips.example.com"  # URL HTTPS publique du VPS (Instagram télécharge depuis là)
     timezone: str = "Europe/Paris"
     poll_seconds: int = Field(default=30, ge=1)

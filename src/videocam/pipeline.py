@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import shutil
 import signal
 import threading
 import time
@@ -19,7 +21,7 @@ from .db import WorkerDB
 from .highlights import LLMUsage, select_highlights
 from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
-from .render import render_clip
+from .render import render_clip, validate_output
 from .shipper import Shipper
 from .transcribe import transcribe
 
@@ -32,7 +34,8 @@ def slugify(text: str, max_len: int = 40) -> str:
     return text[:max_len].strip("-") or "clip"
 
 
-def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: list[str], layout: str) -> dict:
+def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: list[str], layout: str,
+              rights: str | None = None) -> dict:
     source_url = None
     if not meta.is_local:
         source_url = f"{meta.url}&t={int(clip.start)}s" if "?" in meta.url else meta.url
@@ -42,7 +45,7 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
         "hashtags": clip.hashtags, "score": clip.score, "reason": clip.reason,
         "duration": round(clip.duration, 2), "layout": layout,
         "source_url": source_url, "source_channel": meta.channel or None, "source_title": meta.title,
-        "language": transcript.language, "accounts": accounts,
+        "language": transcript.language, "accounts": accounts, "rights": rights,
     }
 
 
@@ -106,7 +109,8 @@ class Pipeline:
             parts = self._fetch_video(meta, clips)
             if not meta.is_local:
                 downloaded += [p.path for p in parts]
-            outputs = self._render_all(meta, clips, parts, transcript, cfg.shipper.targets(opts.accounts))
+            outputs = self._render_all(meta, clips, parts, transcript, cfg.shipper.targets(opts.accounts),
+                                       rights=getattr(opts, "rights", None))
             self.db.set_video(meta.id, meta.url, "done")
             return outputs
         except Exception as exc:
@@ -129,8 +133,18 @@ class Pipeline:
                 log.warning("%s : téléchargement par sections impossible (%s), vidéo entière", meta.id, exc)
         return [MediaPart(ingest.download_video(meta, media, self.cfg.ingest))]
 
+    def output_problems(self, path: Path, accounts: list[str]) -> list[str]:
+        """Contrôle ffprobe d'un MP4 avant envoi (vide si conforme ou contrôle désactivé)."""
+        sh = self.cfg.shipper
+        if not sh.validate_output:
+            return []
+        targets = sh.targets(accounts or None)
+        platforms = self.shipper.platforms_for(targets) if self.shipper else \
+            ({t for t in targets if t in {"youtube", "tiktok", "instagram"}} or {"youtube", "tiktok", "instagram"})
+        return validate_output(path, self.cfg.render.width, self.cfg.render.height, sh.platform_limits, platforms)
+
     def _render_all(self, meta: VideoMeta, clips: list[Clip], parts: list[MediaPart], transcript: Transcript,
-                    accounts: list[str]) -> list[Path]:
+                    accounts: list[str], rights: str | None = None) -> list[Path]:
         cfg = self.cfg
         words = transcript.words
 
@@ -139,8 +153,14 @@ class Pipeline:
             out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
             plan = render_clip(part.path, clip, words, out, cfg.render, work_dir=self.root / "work",
                                models_dir=self.root / "models", offset=part.offset, language=transcript.language)
+            problems = self.output_problems(out, accounts)
+            if problems:
+                rejected = self.root / "clips" / "rejected" / out.name
+                rejected.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(out, rejected)
+                raise RuntimeError(f"MP4 non conforme ({rejected}) : {' ; '.join(problems)}")
             self.db.add_clip(meta.id, clip.start, clip.end, out,
-                             clip_meta(meta, clip, transcript, accounts, plan.layout))
+                             clip_meta(meta, clip, transcript, accounts, plan.layout, rights))
             return out
 
         outputs: list[Path] = []
@@ -229,7 +249,12 @@ class Pipeline:
         for row in self.db.unshipped_clips():
             path = Path(row["path"])
             if not path.exists():
-                self.db.mark_shipped(row["id"])
+                self.db.mark_shipped(row["id"], error="fichier introuvable")
+                continue
+            problems = self.output_problems(path, json.loads(row["meta"]).get("accounts") or [])
+            if problems:  # rendu avant la mise à jour, ou fichier modifié depuis
+                log.error("clip %s non envoyé, MP4 non conforme : %s", path.name, " ; ".join(problems))
+                self.db.mark_shipped(row["id"], error="MP4 non conforme : " + " ; ".join(problems))
                 continue
             try:
                 self.shipper.send(path, row["meta"])
@@ -237,7 +262,7 @@ class Pipeline:
                 code = exc.response.status_code
                 if 400 <= code < 500 and code not in (401, 403, 408, 409, 429):
                     log.error("clip %s refusé par le VPS (%s) : %s", path.name, code, exc.response.text[:300])
-                    self.db.mark_shipped(row["id"])
+                    self.db.mark_shipped(row["id"], error=f"refusé par le VPS ({code}) : {exc.response.text[:300]}")
                     continue
                 log.warning("envoi au VPS impossible (%s), nouvel essai au prochain tour", code)
                 break

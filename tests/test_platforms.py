@@ -107,6 +107,7 @@ def test_setup_wizard_writes_configs(tmp_path):
         "sk-test",                                  # clé Anthropic
         "yt-id", "yt-secret", "", "",               # app YouTube, TikTok plus tard
         "https://www.youtube.com/@a, https://www.youtube.com/@b",
+        "clipping_program",                         # droits sur ces chaînes
         "fr", "", "humour",                         # langue, dossier local, ligne éditoriale
         "Europe/Paris",
         "2", "yt-fr", "3", "fr", "yt-en", "2", "en",  # deux comptes YouTube
@@ -119,6 +120,7 @@ def test_setup_wizard_writes_configs(tmp_path):
     assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
     w = load_worker_config(tmp_path / "config.yaml")
     assert [c.url for c in w.sources.channels] == ["https://www.youtube.com/@a", "https://www.youtube.com/@b"]
+    assert {c.rights for c in w.sources.channels} == {"clipping_program"}
     assert w.shipper.vps_url == "https://clips.test" and w.highlights.extra_instructions == "humour"
     p = load_publisher_config(tmp_path / "publisher.yaml")
     assert [(a.name, a.languages) for a in p.accounts] == [("yt-fr", ["fr"]), ("yt-en", ["en"]), ("tt-main", None)]

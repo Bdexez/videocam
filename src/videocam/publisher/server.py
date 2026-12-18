@@ -7,7 +7,7 @@
 - POST /api/accounts/{nom}/resume    lève la pause d'un compte
 - POST /api/accounts/{nom}/smoke-upload  upload de test en privé (videocam smoke upload)
 - GET  /api/check                    vérifie chaque compte auprès de sa plateforme, sans rien publier
-- GET  /login · POST /login|logout   authentification par cookie de session (HttpOnly, Secure, SameSite=Lax)
+- GET  /login · POST /login|logout   cookie de session (HttpOnly, Secure, SameSite=Lax), 5 échecs/min par IP
 - GET  /dashboard                    tableau de bord HTML (protégé par cookie de session ou Bearer)
 - GET  /media/<fichier>?exp=&sig=    fichiers servis via URL signée temporaire (Instagram) ou session
 - GET  /oauth/<compte>/start puis /oauth/<plateforme>/callback : connexion d'un compte
@@ -25,10 +25,12 @@ import hmac
 import html
 import json
 import logging
+import math
 import os
 import secrets
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import asynccontextmanager
@@ -41,7 +43,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from ..config import AccountConfig, PublisherConfig, load_publisher_config, require_env
+from ..config import AccountConfig, PublisherConfig, load_publisher_config
 from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
 from .notify import Notifier
@@ -52,11 +54,50 @@ from .store import Store
 log = logging.getLogger("videocam.publisher")
 
 SESSION_COOKIE = "videocam_session"
+# Trois secrets distincts ; chacun retombe sur VIDEOCAM_TOKEN s'il n'est pas défini (anciennes installations).
+API_TOKEN_ENV = "VIDEOCAM_API_TOKEN"                    # jeton Bearer du PC (POST /api/clips, /api/status...)
+DASHBOARD_PASSWORD_ENV = "VIDEOCAM_DASHBOARD_PASSWORD"  # mot de passe du formulaire /login
+SIGNING_KEY_ENV = "VIDEOCAM_SIGNING_KEY"                # clé HMAC des cookies de session et des URLs /media
+LEGACY_TOKEN_ENV = "VIDEOCAM_TOKEN"
+
+
+def _secret(name: str) -> str:
+    value = os.environ.get(name) or os.environ.get(LEGACY_TOKEN_ENV)
+    if not value:
+        raise RuntimeError(f"Variable d'environnement manquante : {name} (ou {LEGACY_TOKEN_ENV})")
+    return value
 
 
 def _hmac_hex(message: str) -> str:
-    secret = require_env("VIDEOCAM_TOKEN").encode("utf-8")
+    secret = _secret(SIGNING_KEY_ENV).encode("utf-8")
     return hmac.new(secret, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class LoginLimiter:
+    """Échecs de connexion par adresse IP sur une fenêtre glissante (en mémoire)."""
+
+    def __init__(self, limit: int = 5, window_s: float = 60.0, clock=time.monotonic):
+        self.limit, self.window_s, self.clock = limit, window_s, clock
+        self._failures: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def retry_after(self, ip: str) -> float:
+        """0 si l'IP peut essayer, sinon le nombre de secondes à attendre."""
+        now = self.clock()
+        with self._lock:
+            q = self._failures.get(ip)
+            if not q:
+                return 0.0
+            while q and now - q[0] >= self.window_s:
+                q.popleft()
+            if not q:
+                self._failures.pop(ip, None)
+                return 0.0
+            return self.window_s - (now - q[0]) if len(q) >= self.limit else 0.0
+
+    def record_failure(self, ip: str) -> None:
+        with self._lock:
+            self._failures.setdefault(ip, deque()).append(self.clock())
 
 
 def _sign_session(exp: int) -> str:
@@ -114,6 +155,7 @@ class Publisher:
         self._inflight: dict[str, Future] = {}
         self.clock = time.time  # remplaçable dans les tests
         self.notifier = Notifier(cfg.notifications, clock=lambda: self.clock())
+        self.login_limiter = LoginLimiter(cfg.login_attempts_per_minute)
         self._last_summary_day: str | None = None
 
     def zone(self, account: AccountConfig) -> ZoneInfo:
@@ -568,7 +610,11 @@ def get_publisher() -> Publisher:
 
 
 def _valid(token: str) -> bool:
-    return bool(token) and hmac.compare_digest(token, require_env("VIDEOCAM_TOKEN"))
+    return bool(token) and hmac.compare_digest(token, _secret(API_TOKEN_ENV))
+
+
+def _valid_password(password: str) -> bool:
+    return bool(password) and hmac.compare_digest(password, _secret(DASHBOARD_PASSWORD_ENV))
 
 
 def _is_authenticated(request: Request, authorization: str = "") -> bool:
@@ -789,7 +835,8 @@ def _login_page(next_url: str = "/dashboard", error: str = "") -> str:
             f"<h1>videocam — connexion</h1>{err_html}"
             f'<form method="post" action="/login">'
             f'<input type="hidden" name="next" value="{esc(_safe_next(next_url))}">'
-            f'<label for="token">Jeton <code>VIDEOCAM_TOKEN</code> :</label>'
+            f'<label for="token">Mot de passe (<code>VIDEOCAM_DASHBOARD_PASSWORD</code>, '
+            f'à défaut <code>VIDEOCAM_TOKEN</code>) :</label>'
             f'<input id="token" name="token" type="password" autocomplete="current-password" required autofocus>'
             f'<button type="submit">Se connecter</button></form>')
 
@@ -803,8 +850,15 @@ def login_form(next: str = "/dashboard") -> str:
 def login_submit(request: Request, token: str = Form(...), next: str = Form("/dashboard"),
                  pub: Publisher = Depends(get_publisher)):
     target = _safe_next(next)
-    if not _valid(token.strip()):
-        return HTMLResponse(_login_page(target, "Jeton invalide."), status_code=401)
+    ip = request.client.host if request.client else "inconnue"  # vraie IP derrière Caddy (proxy_headers)
+    wait = pub.login_limiter.retry_after(ip)
+    if wait > 0:
+        log.warning("connexion refusée pour %s : trop d'échecs", ip)
+        return HTMLResponse(_login_page(target, f"Trop d'essais, réessaie dans {math.ceil(wait)} s."),
+                            status_code=429, headers={"Retry-After": str(math.ceil(wait))})
+    if not _valid_password(token.strip()):
+        pub.login_limiter.record_failure(ip)
+        return HTMLResponse(_login_page(target, "Mot de passe invalide."), status_code=401)
     exp = int(time.time()) + pub.cfg.session_ttl_seconds
     resp = RedirectResponse(target, status_code=303)
     secure = request.url.scheme == "https" or pub.cfg.public_base_url.startswith("https://")

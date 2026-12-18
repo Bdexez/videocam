@@ -6,6 +6,7 @@ workdir: ./data
 sources:
   channels:
     - url: https://www.youtube.com/@NomDeLaChaine
+      rights: clipping_program    # OBLIGATOIRE : own | clipping_program | permission (sinon source refusée)
       lang: fr                    # optionnel : évite la détection de langue
       # max_clips: 6              # surcharge highlights.max_clips pour cette chaîne
       # extra_instructions: "privilégie les punchlines"
@@ -13,6 +14,7 @@ sources:
     # - url: https://www.youtube.com/playlist?list=...   # une playlist marche aussi
   local_dirs: []                  # dossiers surveillés (tes propres vidéos), ex. :
   #  - path: /home/moi/Videos/a-decouper
+  #    rights: own                 # obligatoire aussi pour un dossier
   #    lang: fr
   poll_minutes: 30
   max_videos_per_poll: 3
@@ -91,3 +93,6 @@ shipper:
   vps_url: https://clips.mondomaine.fr
   accounts: []                    # vide = tous les comptes actifs du VPS ; sinon noms ou plateformes
   max_backlog_days: 4             # pause de la production quand tous les comptes ont 4 jours de stock
+  validate_output: true           # vérifie chaque MP4 (1080x1920, H.264 + AAC, durée/taille par plateforme)
+  # platform_limits:              # défauts : youtube ≤ 180 s ; tiktok 3-600 s, ≤ 4096 Mo ; instagram 3-900 s, ≤ 300 Mo
+  #   tiktok: {min_duration_s: 3, max_duration_s: 180, max_size_mb: 4096}

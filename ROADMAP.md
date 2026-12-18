@@ -79,5 +79,5 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 3 : sélection IA — prompt caching effectif, tarifs en config, grille de notation, fenêtres et re-classement, provider OpenAI
 - [x] Lot 4 : banc d'évaluation `videocam eval` (jeu d'exemple fictif, guide docs/EVALUATION.md)
 - [x] Lot 5 : recadrage par plans, seuils relatifs, jump-cuts sur les mots + mots de remplissage, diarisation optionnelle
-- [ ] Lot 6 : validation des MP4, secrets séparés, droits par source, services systemd durcis
+- [x] Lot 6 : validation ffprobe des MP4, cryptography déclaré, secrets séparés + limite /login, droits par source, services systemd durcis
 - [ ] Lot 7 : textes par plateforme générés dans le même appel

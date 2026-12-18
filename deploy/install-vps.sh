@@ -37,7 +37,12 @@ if ! grep -q '^VIDEOCAM_TOKEN=.\+' "$DEST/.env"; then
   sed -i "s#^VIDEOCAM_TOKEN=.*#VIDEOCAM_TOKEN=$TOKEN#" "$DEST/.env"
   echo "    jeton généré : recopie VIDEOCAM_TOKEN du fichier $DEST/.env dans le .env du PC"
 fi
+if ! grep -q '^VIDEOCAM_SIGNING_KEY=.\+' "$DEST/.env"; then
+  # clé HMAC des sessions et des URLs /media : propre au VPS, jamais à copier sur le PC
+  echo "VIDEOCAM_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> "$DEST/.env"
+fi
 chmod 600 "$DEST/.env"
+mkdir -p "$DEST/publisher-data"     # seul dossier inscriptible par le service (ReadWritePaths)
 
 echo "==> environnement Python"
 python3 -m venv "$DEST/.venv"

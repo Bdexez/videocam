@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .config import RenderConfig
+from .config import PlatformLimits, RenderConfig
 from .models import Clip, Word
 from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
 from .subtitles import build_ass, clip_words
@@ -441,3 +441,45 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
              ", jump-cuts" if has_jump_cuts else "", f", {len(cuts)} plan(s)" if cuts else "",
              ", diarisation" if speaker_targets else "")
     return plan
+
+
+def validate_output(path: Path, width: int, height: int, limits: dict[str, PlatformLimits],
+                    platforms: list[str] | set[str] | tuple[str, ...]) -> list[str]:
+    """Problèmes d'un MP4 rendu avant envoi (liste vide = conforme) : dimensions, H.264, AAC, 4:2:0,
+    durée et taille selon les plateformes visées. Une vidéo sans piste audio est acceptée."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,codec_name,width,height,pix_fmt:format=duration,size", "-of", "json", str(path)],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        return [f"illisible par ffprobe : {proc.stderr.strip()[:200]}"]
+    data = json.loads(proc.stdout or "{}")
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    problems: list[str] = []
+    video = next((st for st in streams if st.get("codec_type") == "video"), None)
+    if video is None:
+        problems.append("aucune piste vidéo")
+    else:
+        if video.get("codec_name") != "h264":
+            problems.append(f"codec vidéo {video.get('codec_name')} (H.264 attendu)")
+        if (video.get("width"), video.get("height")) != (width, height):
+            problems.append(f"dimensions {video.get('width')}x{video.get('height')} ({width}x{height} attendu)")
+        if video.get("pix_fmt") not in (None, "yuv420p"):
+            problems.append(f"format de pixels {video.get('pix_fmt')} (yuv420p attendu)")
+    for audio in (st for st in streams if st.get("codec_type") == "audio"):
+        if audio.get("codec_name") != "aac":
+            problems.append(f"codec audio {audio.get('codec_name')} (AAC attendu)")
+    duration = float(fmt.get("duration") or 0.0)
+    size_mb = int(fmt.get("size") or path.stat().st_size) / (1024 * 1024)
+    for name in sorted(platforms):
+        lim = limits.get(name)
+        if lim is None:
+            continue
+        if lim.max_duration_s and duration > lim.max_duration_s:
+            problems.append(f"durée {duration:.1f} s > {lim.max_duration_s:.0f} s max sur {name}")
+        if duration < lim.min_duration_s:
+            problems.append(f"durée {duration:.1f} s < {lim.min_duration_s:.0f} s min sur {name}")
+        if lim.max_size_mb and size_mb > lim.max_size_mb:
+            problems.append(f"taille {size_mb:.0f} Mo > {lim.max_size_mb:.0f} Mo max sur {name}")
+    return problems

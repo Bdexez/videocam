@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_video ON llm_usage(video_id);
 
 MIGRATIONS = [
     ("videos", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("clips", "ship_error", "TEXT"),       # raison d'un clip jamais envoyé (MP4 non conforme, refus du VPS)
 ]
 
 
@@ -115,9 +116,10 @@ class WorkerDB:
         with self._lock:
             return self.conn.execute("SELECT * FROM clips WHERE shipped=0 ORDER BY id").fetchall()
 
-    def mark_shipped(self, clip_id: int) -> None:
+    def mark_shipped(self, clip_id: int, error: str | None = None) -> None:
+        """Retire le clip de la file d'envoi ; `error` : il n'a pas été envoyé, et pourquoi."""
         with self._lock:
-            self.conn.execute("UPDATE clips SET shipped=1 WHERE id=?", (clip_id,))
+            self.conn.execute("UPDATE clips SET shipped=1, ship_error=? WHERE id=?", (error, clip_id))
             self.conn.commit()
 
     def record_llm_usage(self, video_id: str, model: str, *, calls: int = 1, input_tokens: int = 0,

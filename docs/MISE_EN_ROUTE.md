@@ -112,9 +112,20 @@ Copie le dossier sur le VPS (avec `.env` et `publisher.yaml`), puis sur le VPS :
 sudo bash deploy/install-vps.sh clips.mondomaine.fr
 ```
 
+Le script génère aussi `VIDEOCAM_SIGNING_KEY` (clé des sessions et des liens média, propre au VPS) et crée
+`publisher-data/`, le seul dossier où le service a le droit d'écrire (`deploy/videocam-publisher.service` est
+durci : système en lecture seule, pas de privilèges). Pour séparer les autres secrets, ajoute dans le `.env`
+du VPS `VIDEOCAM_API_TOKEN` (à recopier dans le `.env` du PC) et `VIDEOCAM_DASHBOARD_PASSWORD` ; tant qu'ils
+sont absents, `VIDEOCAM_TOKEN` sert pour les deux.
+
+Dans `config.yaml`, chaque chaîne et chaque dossier surveillé doit déclarer sur quoi reposent tes droits de
+publication : `rights: own` (tes vidéos), `clipping_program` (programme de clipping du créateur) ou
+`permission` (autorisation écrite). Sans ce champ, la config est refusée au démarrage avec un message qui
+nomme la source.
+
 ## 7. Connexion des comptes et vérification
 
-1. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_TOKEN` : chaque compte non connecté a un lien
+1. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_DASHBOARD_PASSWORD` (ou `VIDEOCAM_TOKEN`) : chaque compte non connecté a un lien
    « connecter ». Ouvre-le dans un navigateur connecté au **bon** compte et accepte.
 2. La page de retour vérifie aussitôt le compte (nom, droits, quota) sans rien publier.
 3. Depuis le PC : `videocam check` refait la vérification pour tous les comptes.

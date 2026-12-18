@@ -31,6 +31,7 @@ publisher = [
   "python-multipart>=0.0.9",
   "google-api-python-client>=2.120",
   "google-auth>=2.28",
+  "cryptography>=42",   # chiffrement des jetons OAuth au repos (VIDEOCAM_TOKENS_KEY)
 ]
 # Optionnel (PC) : diarisation audio pour choisir l'intervenant actif (render.diarization)
 diarize = ["pyannote.audio>=3.1"]

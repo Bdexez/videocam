@@ -1,6 +1,10 @@
 # ~/.config/systemd/user/videocam-worker.service  (service utilisateur sur le PC)
 #   systemctl --user daemon-reload && systemctl --user enable --now videocam-worker
 #   loginctl enable-linger $USER   # pour qu'il tourne même sans session ouverte
+# Durcissement : le système est en lecture seule pour le service, sauf le dossier du projet (données, clips,
+# cookies.txt), ~/.cache (modèles Whisper, cache yt-dlp) et /tmp. Le GPU (/dev/nvidia*) reste accessible.
+# Si le service ne démarre plus (vieux systemd, espaces de noms utilisateur désactivés), commente le bloc
+# « Durcissement ». Vérifier : systemd-analyze --user security videocam-worker
 [Unit]
 Description=videocam worker (veille des sources, clips, envoi au VPS)
 After=network-online.target
@@ -12,6 +16,16 @@ ExecStart=%h/delivery/videocam/.venv/bin/videocam run --config config.yaml
 Restart=always
 RestartSec=30
 Nice=5
+
+# Durcissement
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=%h/delivery/videocam %h/.cache /tmp
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=default.target

@@ -27,6 +27,8 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
 - détection de visage sur ~3 images/s via un flux ffmpeg (décodage multi-thread) ;
 - un seul passage ffmpeg par clip (découpe, recadrage, sous-titres ASS, -14 LUFS, NVENC) et
   plusieurs clips rendus en parallèle (`render.workers`).
+- chaque MP4 est vérifié avec ffprobe avant envoi (1080x1920, H.264 + AAC, durée et taille selon les
+  plateformes visées) : un rendu non conforme part dans `data/clips/rejected/` au lieu d'être publié.
 
 ## Ce qui le rend pertinent
 
@@ -108,8 +110,9 @@ derrière `deploy/Caddyfile` et `deploy/videocam-publisher.service`.
 | Instagram | App Meta avec « Instagram API with Instagram Login » ; comptes pro (Créateur ou Entreprise) | `https://<vps>/oauth/instagram/callback` |
 
 2. Mets les identifiants dans le `.env` du VPS et déclare chaque compte dans `publisher.yaml` (`accounts`).
-3. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_TOKEN` (session cookie `HttpOnly`,
-   `Secure`, `SameSite=Lax` — le jeton ne passe jamais dans l'URL). Le tableau de bord affiche un lien
+3. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_DASHBOARD_PASSWORD` (à défaut
+   `VIDEOCAM_TOKEN` ; session cookie `HttpOnly`, `Secure`, `SameSite=Lax`, signée par `VIDEOCAM_SIGNING_KEY`,
+   5 échecs de connexion par minute et par IP au plus — le secret ne passe jamais dans l'URL). Le tableau de bord affiche un lien
    « connecter » (`https://<vps>/oauth/<nom du compte>/start`) pour chaque compte. Les jetons OAuth
    peuvent être chiffrés au repos en définissant `VIDEOCAM_TOKENS_KEY` dans `.env`.
 
@@ -161,6 +164,8 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
   Content ID, aux retraits pour atteinte au droit d'auteur et à la suppression des comptes. Pour des sources
   sûres, utilise tes propres vidéos (`local_dirs`), ou des créateurs qui ont un programme de clipping ou qui
   t'ont donné une autorisation écrite.
+  Chaque source déclare donc obligatoirement `rights: own | clipping_program | permission` ; une source
+  sans ce champ est refusée au chargement de la config, et la valeur suit chaque clip jusqu'au VPS (`meta.rights`).
 
 ## API du publisher
 
@@ -179,7 +184,8 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 | GET | `/media/{fichier}?exp=&sig=` | téléchargement sécurisé par URL signée temporaire (Instagram) ou session |
 | GET / POST | `/login` · `/logout` · `/dashboard` | connexion par cookie de session et tableau de bord interactif |
 
-Toutes les routes `/api` demandent `Authorization: Bearer <VIDEOCAM_TOKEN>` (ou un cookie de session valide).
+Toutes les routes `/api` demandent `Authorization: Bearer <VIDEOCAM_API_TOKEN>` (à défaut `VIDEOCAM_TOKEN`) ou un
+cookie de session valide.
 
 ## Tests
 
