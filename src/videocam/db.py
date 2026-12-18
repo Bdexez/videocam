@@ -138,6 +138,11 @@ class WorkerDB:
                FROM videos v WHERE v.source IS NOT NULL GROUP BY v.source""").fetchall()
         return {r["source"]: dict(r) for r in rows}
 
+    def llm_cost_since(self, since: float) -> float:
+        row = self.conn.execute("SELECT COALESCE(SUM(estimated_cost_usd), 0) AS c FROM llm_usage WHERE created_at >= ?",
+                                (since,)).fetchone()
+        return float(row["c"] or 0.0)
+
     def get_state(self, key: str, default=None):
         row = self.conn.execute("SELECT value FROM source_state WHERE key=?", (key,)).fetchone()
         return json.loads(row["value"]) if row else default

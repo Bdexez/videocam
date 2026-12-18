@@ -37,6 +37,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -369,6 +370,73 @@ class Publisher:
                     key=f"offline:{w['id']}:{int(w['last_seen'])}",
                     details={"worker": w["name"], "last_seen": w["last_seen"]})
         return [w["id"] for w in offline]
+
+    def check_token_expiry(self, now: float | None = None) -> list[str]:
+        """Jetons qui expirent bientôt : Instagram est renouvelé d'abord (jeton longue durée) ; TikTok ne se
+        renouvelle plus au-delà de son refresh token. Alerte une fois par jour sous `token_expiry_alert_days`."""
+        now = now or self.clock()
+        limit = now + self.cfg.token_expiry_alert_days * 86400
+        expiring = []
+        for account in self.cfg.accounts:
+            tok = self.store.get_token(account.name)
+            if not account.enabled or not tok:
+                continue
+            if account.platform == "instagram" and float(tok.get("expires_at") or 0) < now + 10 * 86400:
+                try:
+                    platforms._instagram_token(account, self.store)  # renouvelle le jeton longue durée
+                    tok = self.store.get_token(account.name) or tok
+                except Exception as exc:
+                    log.warning("renouvellement du jeton Instagram de %s impossible : %s", account.name, exc)
+            field = {"instagram": "expires_at", "tiktok": "refresh_expires_at"}.get(account.platform)
+            expires = float(tok.get(field) or 0) if field else 0.0
+            if not expires or expires > limit:
+                continue
+            expiring.append(account.name)
+            days = max(0.0, (expires - now) / 86400)
+            day = datetime.fromtimestamp(now, ZoneInfo(self.cfg.timezone)).strftime("%Y-%m-%d")
+            self.notifier.send("token_expiring", f"Connexion de {account.name} à renouveler",
+                               f"L'autorisation {account.platform} expire dans {days:.0f} jour(s) : clique sur "
+                               f"« Reconnecter » dans les réglages du compte sur le tableau de bord.",
+                               key=f"expiry:{account.name}:{day}", details={"account": account.name, "expires_at": expires})
+        return expiring
+
+    def backup(self, now: float | None = None) -> Path | None:
+        """Sauvegarde chiffrée de la base, une fois par jour."""
+        from .backup import backup_database
+
+        cfg = self.cfg.backup
+        now = now or time.time()
+        last = self.store.get_setting("last_backup")
+        if not cfg.enabled or (last and now - float(last["value"]) < 86400):
+            return None
+        secret = os.environ.get(cfg.key_env) or os.environ.get(SIGNING_KEY_ENV) or os.environ.get(LEGACY_TOKEN_ENV)
+        if not secret:
+            log.warning("sauvegarde ignorée : ni %s ni %s dans l'environnement", cfg.key_env, SIGNING_KEY_ENV)
+            return None
+        path = backup_database(self.store.conn, cfg.dir or self.cfg.data_dir / "backups", secret, cfg.keep, now)
+        self.store.set_setting("last_backup", str(now))
+        return path
+
+    def check_disk(self) -> float:
+        import shutil
+
+        free = shutil.disk_usage(self.cfg.data_dir).free / 1024 ** 3
+        if free < self.cfg.min_free_gb:
+            self.notifier.send("vps_disk", "Disque du VPS presque plein",
+                               f"Plus que {free:.1f} Go libres : baisse library.max_gb ou agrandis le disque.",
+                               key="vps_disk")
+        return free
+
+    def relay_worker_alerts(self, worker: dict, state: dict) -> int:
+        """Alertes remontées par le PC (blocage YouTube, budget LLM, disque, mise à jour de yt-dlp)."""
+        n = 0
+        for alert in state.get("alerts") or []:
+            kind, message = str(alert.get("kind") or "alerte"), str(alert.get("message") or "")
+            since = int(float(alert.get("since") or 0))
+            if self.notifier.send("worker_alert", f"PC {worker['name']} : {kind}", message,
+                                  key=f"walert:{worker['id']}:{kind}:{since}", details={"worker": worker["name"], **alert}):
+                n += 1
+        return n
 
     def check_low_stock(self, now: float | None = None) -> list[str]:
         """Alerte (une fois par jour et par compte) quand un compte sera à sec sous `low_stock_days`."""
@@ -982,6 +1050,9 @@ class Publisher:
                 if now - last_purge > 3600:
                     self.purge_media()
                     self.check_low_stock()
+                    self.check_token_expiry()
+                    self.check_disk()
+                    self.backup()
                     last_purge = now
                 self.check_workers()
             except Exception:
@@ -1644,6 +1715,7 @@ def worker_heartbeat(request: Request, state: dict = Body(...), authorization: s
             raise HTTPException(401, "jeton invalide")
         worker = pub.legacy_worker(str(state.get("name") or "pc"))
     pub.store.worker_heartbeat(worker["id"], state, pub.clock())
+    pub.relay_worker_alerts(worker, state)
     return {"ok": True, "worker_id": worker["id"], "config_version": pub.worker_config()["version"]}
 
 

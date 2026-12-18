@@ -99,6 +99,7 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 5a : variantes par compte (filigrane, musique) avec le même clip_key et l'analyse du master réutilisée, banque de musique libre de droits par humeur, couverture choisie (TikTok, Instagram)
 - [x] Lot 5b : séries « Partie 1/2 » (découpe aux fins de phrase, même compte, publication dans l'ordre), sous-titres, accroche et légendes traduits par compte
 - [x] Lot 6 : SponsorBlock, modération par un modèle léger avant rendu, anti-doublon par empreinte perceptuelle, démarrage en douceur (ramp_up_days), période d'essai en privé (trial_posts)
-- [ ] Lot 7 : maintenance autonome
+- [x] Lot 7a : yt-dlp à jour avec canari et retour arrière, blocages YouTube détectés (alerte, pause progressive, sans contournement), budget LLM, ménage du disque, alertes d'expiration des connexions, sauvegarde quotidienne chiffrée
+- [ ] Lot 7b : `videocam upgrade`, déploiement GitHub Actions, install-worker.sh, Dockerfile CUDA et CPU
 - [ ] Lot 8 : plateformes (quota partagé, audits, créneaux appris, validation Telegram)
 - [ ] Lot 9 : faux serveurs et test de bout en bout

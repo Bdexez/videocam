@@ -50,6 +50,21 @@ def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
     Pipeline(_worker_config(config)).run_forever()
 
 
+@app.command("restore-backup")
+def restore_backup_cmd(backup: Path = typer.Argument(..., help="fichier publisher-AAAAMMJJ-HHMMSS.db.enc"),
+                       out: Path = typer.Argument(Path("publisher-restaure.db"), help="base déchiffrée à écrire"),
+                       key_env: str = typer.Option("VIDEOCAM_BACKUP_KEY", help="variable de la clé de sauvegarde")) -> None:
+    """Déchiffre une sauvegarde de la base du VPS (même clé que celle du VPS qui l'a écrite)."""
+    from .publisher.backup import restore_backup
+
+    secret = os.environ.get(key_env) or os.environ.get("VIDEOCAM_SIGNING_KEY") or os.environ.get("VIDEOCAM_TOKEN")
+    if not secret:
+        typer.echo(f"{key_env} (ou VIDEOCAM_SIGNING_KEY) absente : impossible de déchiffrer", err=True)
+        raise typer.Exit(1)
+    restore_backup(backup, out, secret)
+    typer.echo(f"Base restaurée dans {out}. Arrête le service, remplace publisher-data/publisher.db, puis relance.")
+
+
 @app.command()
 def sources(config: Path = ConfigOpt) -> None:
     """Rendement de chaque source (vidéos traitées, écartées, clips, score) et besoin des comptes."""

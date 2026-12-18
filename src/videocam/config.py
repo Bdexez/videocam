@@ -149,6 +149,13 @@ class IngestConfig(BaseModel):
     download_mode: Literal["auto", "sections", "full"] = "auto"
     sections_max_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
     section_padding_s: float = Field(default=2.0, ge=0.0)
+    # Mise à jour automatique de yt-dlp : vérifiée toutes les `ytdlp_update_hours` heures (et tout de suite après
+    # un blocage), validée sur une vidéo connue (canari), sinon retour à la version précédente
+    ytdlp_auto_update: bool = True
+    ytdlp_update_hours: float = Field(default=24.0, gt=0.0)
+    ytdlp_canary_url: str = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    workdir_max_gb: float = Field(default=50.0, gt=0.0)   # au-delà : ménage des plus anciens fichiers
+    min_free_gb: float = Field(default=5.0, ge=0.0)       # sous ce seuil : production en pause et alerte
     # Passages sponsorisés signalés par SponsorBlock : retirés de ce que lit l'IA, clips qui les chevauchent écartés
     sponsorblock: bool = True
     sponsorblock_categories: list[str] = Field(default_factory=lambda: ["sponsor", "selfpromo", "interaction"])
@@ -257,6 +264,9 @@ class HighlightsConfig(BaseModel):
     # Modération avant rendu par un modèle léger : « block » écarte le clip, « review » le met en validation
     moderation: bool = True
     moderation_model: str = "claude-haiku-5-5"
+    # Budget LLM (coût estimé, en dollars) : la production s'arrête jusqu'au lendemain / mois suivant s'il est atteint
+    budget_daily_usd: float | None = Field(default=None, gt=0.0)
+    budget_monthly_usd: float | None = Field(default=None, gt=0.0)
     rerank_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     max_clips: int = Field(default=8, ge=1)
     minutes_per_clip: float = Field(default=2.5, ge=0.0)
@@ -663,6 +673,15 @@ class LibraryConfig(BaseModel):
     stock_days: float = Field(default=3, gt=0)        # d'avance visée par compte, en jours de publication
 
 
+class BackupConfig(BaseModel):
+    """Sauvegarde quotidienne chiffrée de publisher.db (clé VIDEOCAM_BACKUP_KEY, sinon clé de signature)."""
+
+    enabled: bool = True
+    keep: int = Field(default=14, ge=1)   # nombre de sauvegardes gardées
+    dir: Path | None = None               # défaut : <data_dir>/backups
+    key_env: str = "VIDEOCAM_BACKUP_KEY"
+
+
 class PublisherConfig(BaseModel):
     data_dir: Path = Path("./publisher-data")
     login_attempts_per_minute: int = Field(default=5, ge=1)  # échecs de connexion tolérés par IP et par minute
@@ -686,6 +705,9 @@ class PublisherConfig(BaseModel):
     notifications: NotificationConfig = Field(default_factory=NotificationConfig)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
+    backup: BackupConfig = Field(default_factory=BackupConfig)
+    token_expiry_alert_days: int = Field(default=7, ge=1)   # alerte quand un jeton expire dans moins de N jours
+    min_free_gb: float = Field(default=2.0, ge=0.0)          # alerte disque du VPS
     accounts: list[AccountConfig] = Field(default_factory=list)
     youtube: YouTubePublish | None = None
     tiktok: TikTokPublish | None = None

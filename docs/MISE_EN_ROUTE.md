@@ -227,6 +227,27 @@ version traduite, ne lui est pas redistribué.
   en privé (YouTube « privée », TikTok « moi uniquement », Instagram en trial reel montré aux non-abonnés
   seulement, à partager depuis l'appli). Une notification signale chacune pour que tu vérifies le rendu.
 
+### Maintenance autonome
+
+- **yt-dlp** se met à jour seul une fois par jour (`ingest.ytdlp_auto_update`), et tout de suite après un
+  blocage : la nouvelle version doit lire une vidéo connue (canari), sinon le PC revient à la précédente et
+  t'alerte. Après une mise à jour réussie, le service redémarre sur la nouvelle version.
+- **Blocage YouTube** (« confirm you're not a bot », trop de requêtes) : les sources YouTube sont mises en pause
+  1 h, puis 2 h, 4 h… (24 h au plus), les dossiers locaux continuent, et tu reçois une alerte. videocam ne
+  contourne pas la détection : il n'installe pas de fournisseur de PO token (le guide yt-dlp les présente comme
+  le moyen de passer ce contrôle). Si le blocage dure, ajoute un `cookies.txt` de ton navigateur
+  (`ingest.cookies_file`) ou espace les relevés.
+- **Budget LLM** (`highlights.budget_daily_usd`, `budget_monthly_usd`) : une fois le coût estimé atteint, la
+  production s'arrête jusqu'au lendemain ou au mois suivant, avec une alerte.
+- **Disque** : le dossier de travail du PC est nettoyé chaque jour (`ingest.workdir_max_gb`) sans jamais toucher
+  un clip pas encore envoyé ; sous `min_free_gb`, la production s'arrête. Le VPS alerte sous `min_free_gb`.
+- **Connexions** : Instagram est renouvelé avant expiration ; pour TikTok (et Instagram si le renouvellement
+  échoue), une alerte part 7 jours avant (`token_expiry_alert_days`) : clique sur « Reconnecter ».
+- **Sauvegarde** : chaque jour, `publisher.db` est copié et chiffré dans `publisher-data/backups/` (14 gardées).
+  Mets une clé `VIDEOCAM_BACKUP_KEY` dans le `.env` du VPS et garde-la aussi ailleurs (gestionnaire de mots de
+  passe) ; sans elle, la clé de signature sert. Copie le dossier hors du VPS (rclone, par exemple). Restauration :
+  `videocam restore-backup publisher-AAAAMMJJ-HHMMSS.db.enc publisher.db`.
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

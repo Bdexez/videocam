@@ -37,6 +37,9 @@ ingest:
   prefer_avc: true
   reframe_max_height: 1080        # 2160 : passages en 4K (VP9/AV1) quand on recadre, repli auto en 1080p
   sponsorblock: true              # retire les passages sponsorisés signalés par SponsorBlock
+  ytdlp_auto_update: true         # mise à jour quotidienne de yt-dlp, validée sur une vidéo connue, sinon retour arrière
+  workdir_max_gb: 50              # ménage du dossier de travail au-delà
+  min_free_gb: 5                  # production en pause sous ce seuil d'espace libre
   cookies_file: null              # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
   keep_media: false
   download_mode: auto             # auto | sections (seuls les passages retenus) | full
@@ -69,6 +72,8 @@ highlights:
   translation_model: null         # sous-titres traduits (comptes avec subtitles_lang) ; null = model
   moderation: true                # relecture par un modèle léger : bloque ou met en validation
   moderation_model: claude-haiku-5-5
+  budget_daily_usd: null          # budget LLM estimé ; atteint = production en pause jusqu'au lendemain
+  budget_monthly_usd: null
   max_clips: 8                    # plafond par vidéo
   minutes_per_clip: 2.5           # au plus 1 clip par 2,5 min de vidéo
   min_score: 70                   # grille du prompt : 85+ exceptionnel, 70-84 publiable, 50-69 moyen

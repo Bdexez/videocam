@@ -34,6 +34,7 @@ from .db import WorkerDB
 from .hallucinations import clean_transcript
 from .highlights import LLMUsage, select_highlights, sentence_lines
 from .ingest import MediaPart
+from .maintenance import backoff_hours, disk_cleanup, free_gb, is_bot_block, update_ytdlp
 from .models import Clip, Transcript, VideoMeta
 from .moderation import moderate
 from .music import MusicBank
@@ -98,6 +99,11 @@ class Pipeline:
         self._warned: set[str] = set()
         self._bank: MusicBank | None = None
         self._bank_path: str | None = None
+        self.alerts: dict[str, dict] = {}         # alertes envoyées au VPS avec le battement de cœur
+        self._bot_strikes = 0
+        self._youtube_paused_until = 0.0
+        self._update_now = False
+        self.restart_requested = False
         # config telle qu'écrite dans le config.yaml local : base de la fusion avec la config centrale
         self._local = cfg.model_dump(mode="json", exclude_unset=True)
         self.config_version: str | None = None    # version de la config centrale appliquée
@@ -120,7 +126,8 @@ class Pipeline:
                 **self.activity, "last_error": self.last_error, "config_version": self.config_version,
                 "config_error": self.config_error, "encoder": self.cfg.render.encoder,
                 "unshipped": len(self.db.unshipped_clips()), "started_at": self.started_at,
-                "sources": self.source_report()[:20]}
+                "sources": self.source_report()[:20], "alerts": [{"kind": k, **v} for k, v in self.alerts.items()],
+                "llm_cost": self.llm_spend(), "disk_free_gb": free_gb(self.root), "ytdlp": self.db.get_state("ytdlp")}
 
     def send_heartbeat(self) -> dict | None:
         if not self.shipper:
@@ -466,13 +473,99 @@ class Pipeline:
 
     # ------------------------------------------------------------------ sources
 
+    # ------------------------------------------------------------------ maintenance
+
+    def _alert(self, kind: str, message: str | None) -> None:
+        if message is None:
+            if self.alerts.pop(kind, None):
+                log.info("alerte levée : %s", kind)
+        elif self.alerts.get(kind, {}).get("message") != message:
+            self.alerts[kind] = {"message": message, "since": time.time()}
+            log.warning("alerte %s : %s", kind, message)
+
+    def note_ytdlp_error(self, exc: BaseException) -> None:
+        """Blocage anti-robot ou limite de débit de YouTube : pause des sources YouTube de plus en plus longue,
+        alerte au VPS, et vérification immédiate d'une mise à jour de yt-dlp. Aucun contournement."""
+        if not is_bot_block(exc):
+            return
+        self._bot_strikes += 1
+        hours = backoff_hours(self._bot_strikes)
+        self._youtube_paused_until = time.time() + hours * 3600
+        self._update_now = True
+        self._alert("youtube_bot_check", f"YouTube bloque les téléchargements (contrôle anti-robot ou trop de "
+                                         f"requêtes) : sources YouTube en pause {hours:g} h. Si cela dure, ajoute un "
+                                         f"cookies.txt de ton navigateur (ingest.cookies_file) ou espace les relevés.")
+
+    def note_ytdlp_success(self) -> None:
+        if self._bot_strikes:
+            self._bot_strikes = 0
+            self._alert("youtube_bot_check", None)
+
+    def youtube_paused(self) -> bool:
+        return time.time() < self._youtube_paused_until
+
+    def llm_spend(self) -> dict:
+        now = time.localtime()
+        day = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+        month = time.mktime((now.tm_year, now.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+        hl = self.cfg.highlights
+        return {"today": round(self.db.llm_cost_since(day), 4), "month": round(self.db.llm_cost_since(month), 4),
+                "budget_daily": hl.budget_daily_usd, "budget_monthly": hl.budget_monthly_usd}
+
+    def budget_exceeded(self) -> str | None:
+        spend = self.llm_spend()
+        if spend["budget_daily"] and spend["today"] >= spend["budget_daily"]:
+            reason = f"budget LLM du jour atteint ({spend['today']:.2f} $ / {spend['budget_daily']:.2f} $)"
+        elif spend["budget_monthly"] and spend["month"] >= spend["budget_monthly"]:
+            reason = f"budget LLM du mois atteint ({spend['month']:.2f} $ / {spend['budget_monthly']:.2f} $)"
+        else:
+            reason = None
+        self._alert("llm_budget", f"{reason} : production en pause jusqu'à la remise à zéro" if reason else None)
+        return reason
+
+    def disk_full(self) -> bool:
+        free = free_gb(self.root)
+        low = free < self.cfg.ingest.min_free_gb
+        self._alert("disk", f"plus que {free:g} Go libres sur le PC : production en pause" if low else None)
+        return low
+
+    def maintenance(self, now: float | None = None) -> None:
+        """Une fois par jour (ou après un blocage) : mise à jour de yt-dlp avec canari, ménage du disque."""
+        now = now or time.time()
+        ing = self.cfg.ingest
+        state = self.db.get_state("ytdlp", {}) or {}
+        due = now - float(state.get("checked") or 0) >= ing.ytdlp_update_hours * 3600
+        forced = self._update_now and now - float(state.get("checked") or 0) >= 6 * 3600
+        if ing.ytdlp_auto_update and (due or forced):
+            self._update_now = False
+            res = update_ytdlp(ing.ytdlp_canary_url, cookies_file=ing.cookies_file)
+            self.db.set_state("ytdlp", {"checked": now, **res})
+            if res["action"] == "updated":
+                self.restart_requested = True  # le nouveau yt-dlp ne sera chargé qu'au redémarrage
+                self._alert("ytdlp", None)
+            elif res["action"] in ("rolled_back", "failed"):
+                self._alert("ytdlp", f"mise à jour de yt-dlp {res.get('rejected') or res.get('latest')} refusée "
+                                     f"({res.get('error') or 'échec'}) : version {res.get('current')} conservée")
+        cleanup = self.db.get_state("cleanup", {}) or {}
+        if now - float(cleanup.get("at") or 0) >= 86400:
+            keep = {r["path"] for r in self.db.unshipped_clips()} | \
+                {r["path"] for r in self.db.conn.execute("SELECT path FROM clip_variants WHERE shipped=0")}
+            res = disk_cleanup(self.root, max_gb=ing.workdir_max_gb, keep_paths=keep, keep_media=ing.keep_media,
+                               now=now)
+            self.db.set_state("cleanup", {"at": now, **res})
+
     # ------------------------------------------------------------------ sources
 
     def plan_sources(self) -> list[SourceOptions]:
         """Sources à traiter ce tour-ci : à la demande (seulement celles qui alimentent un compte en manque,
-        si le VPS répond), les meilleurs rendements d'abord."""
+        si le VPS répond), les meilleurs rendements d'abord. Rien si le budget LLM est atteint ou le disque
+        plein ; seulement les dossiers locaux pendant une pause YouTube."""
+        if self.budget_exceeded() or self.disk_full():
+            return []
         srcs: list[SourceOptions] = [*self.cfg.sources.channels, *self.cfg.sources.local_dirs,
                                      *self.cfg.sources.searches]
+        if self.youtube_paused():
+            srcs = [s for s in srcs if isinstance(s, LocalSource)]
         stats = self.db.source_stats()
         status = self._refresh_status() if self.cfg.sources.need_driven else None
         if status is not None and status.get("accounts") is not None:
@@ -523,6 +616,8 @@ class Pipeline:
         for entry in entries:
             if self._stop.is_set() or started >= cfg.sources.max_videos_per_poll:
                 break
+            if self.youtube_paused() or self.budget_exceeded():
+                break
             if not self.db.should_process(entry.id, cfg.sources.max_attempts):
                 continue
             if self.backlogged():
@@ -531,9 +626,13 @@ class Pipeline:
                 meta = ingest.fetch_meta(entry.url, cfg.ingest)
             except Exception as exc:
                 log.warning("métadonnées indisponibles pour %s : %s", entry.url, exc)
+                self.note_ytdlp_error(exc)
+                if is_bot_block(exc):
+                    break  # bloqué : on n'use pas les tentatives des vidéos suivantes
                 self.db.set_video(entry.id, entry.url, "failed", error=str(exc)[:2000], source=key)
                 self.db.count_attempt(entry.id)
                 continue
+            self.note_ytdlp_success()
             if check_age and ingest.is_too_old(meta, cfg.sources.max_age_days):
                 self.db.set_video(meta.id, meta.url, "skipped", error="trop ancienne", source=key)
                 continue
@@ -546,8 +645,9 @@ class Pipeline:
             started += 1
             try:
                 self.process_meta(meta, source=src)
-            except Exception:
+            except Exception as exc:
                 log.exception("échec sur %s", entry.url)
+                self.note_ytdlp_error(exc)
             self.ship_pending()
         return started
 
@@ -703,6 +803,10 @@ class Pipeline:
 
     def run_once(self) -> None:
         self.apply_central_config()
+        try:
+            self.maintenance()
+        except Exception:
+            log.exception("maintenance impossible ce tour-ci")
         self.ship_pending()
         for src in self.plan_sources():
             if self._stop.is_set():
@@ -719,6 +823,7 @@ class Pipeline:
             except Exception as exc:
                 self.last_error = f"scan de {label} : {exc}"
                 log.exception("échec du scan de %s", label)
+                self.note_ytdlp_error(exc)
         self.ship_pending()
         self._set_activity("paused_backlog" if self._backlogged else "idle")
 
@@ -738,6 +843,11 @@ class Pipeline:
             while not self._stop.is_set():
                 started = time.time()
                 self.run_once()
+                if self.restart_requested:
+                    log.info("yt-dlp mis à jour : arrêt pour redémarrer sur la nouvelle version (systemd relance "
+                             "le service ; à la main, relance `videocam run`)")
+                    self.send_heartbeat()
+                    break
                 if self._stop.is_set():
                     break
                 self._stop.wait(max(30.0, interval - (time.time() - started)))
