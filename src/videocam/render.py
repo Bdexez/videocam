@@ -19,6 +19,7 @@ from .config import PlatformLimits, RenderConfig
 from .models import Clip, Word
 from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
 from .subtitles import build_ass, clip_words
+from .timing import Timings, maybe_stage
 
 log = logging.getLogger(__name__)
 
@@ -288,11 +289,13 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
-                work_dir: Path, models_dir: Path, offset: float = 0.0, language: str | None = None) -> CropPlan:
+                work_dir: Path, models_dir: Path, offset: float = 0.0, language: str | None = None,
+                timings: Timings | None = None) -> CropPlan:
     """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus).
 
     `offset` : position dans la vidéo d'origine du début de `video` (section téléchargée seule).
     `language` : langue de la transcription (choix de la liste des mots de remplissage).
+    `timings` : reçoit la durée de chaque étape (suivi de visage, plans, audio, rendu).
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -305,16 +308,20 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         samples = []
     else:
         model = ensure_face_model(models_dir)
-        samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
-                              src_size=(src_w, src_h))
-    cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold) if samples and cfg.scene_detection \
-        else []
+        with maybe_stage(timings, "face_tracking"):
+            samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
+                                  src_size=(src_w, src_h))
+    cuts: list[float] = []
+    if samples and cfg.scene_detection:
+        with maybe_stage(timings, "scene_detection"):
+            cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold)
     reset_activity_at_cuts(samples, cuts)
     speaker_targets = None
     if cfg.diarization and samples and info.has_audio:
         from .diarize import diarize_clip, diarized_targets
 
-        turns = diarize_clip(video, local_start, duration, cfg)
+        with maybe_stage(timings, "diarization"):
+            turns = diarize_clip(video, local_start, duration, cfg)
         if turns:
             speaker_targets = diarized_targets(samples, turns, src_w)
     plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split, cuts=cuts,
@@ -330,7 +337,9 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         if cfg.jump_cut_source == "words" and c_words:
             kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
         elif cfg.trim_silences:
-            silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db, cfg.min_silence_s)
+            with maybe_stage(timings, "audio_analysis"):
+                silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db,
+                                           cfg.min_silence_s)
             kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
@@ -429,7 +438,8 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         "-movflags", "+faststart", str(tmp_out.resolve()),
     ]
     try:
-        _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
+        with maybe_stage(timings, "render"):
+            _run(cmd, cwd=work_dir)  # cwd = work_dir : évite l'échappement des chemins dans le filtergraph
         shutil.move(tmp_out, out)
     finally:
         for name in tmp_files:

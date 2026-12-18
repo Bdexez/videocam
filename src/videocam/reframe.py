@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 
 YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
              "face_detection_yunet_2023mar.onnx")
+# Fichier stocké en Git LFS : si la redirection de github.com est filtrée, on passe par le miroir LFS direct
+YUNET_URLS = (YUNET_URL, "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+              "face_detection_yunet/face_detection_yunet_2023mar.onnx")
 
 
 @dataclass
@@ -69,21 +72,27 @@ def ensure_face_model(cache_dir: Path) -> Path | None:
         if path.exists() and path.stat().st_size > 100_000:
             return path
         tmp = path.with_suffix(".part")
-        try:
-            import httpx
+        import httpx
 
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            with httpx.stream("GET", YUNET_URL, follow_redirects=True, timeout=60) as r:
-                r.raise_for_status()
-                with tmp.open("wb") as f:
-                    for chunk in r.iter_bytes():
-                        f.write(chunk)
-            tmp.replace(path)
-            return path
-        except Exception as exc:  # pas de réseau : on retombera sur le fond flouté
-            log.warning("modèle de détection de visage indisponible (%s)", exc)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        errors = []
+        for url in YUNET_URLS:
+            try:
+                with httpx.stream("GET", url, follow_redirects=True, timeout=60) as r:
+                    r.raise_for_status()
+                    with tmp.open("wb") as f:
+                        for chunk in r.iter_bytes():
+                            f.write(chunk)
+                if tmp.stat().st_size > 100_000:
+                    tmp.replace(path)
+                    return path
+                errors.append(f"{url} : fichier tronqué")
+            except Exception as exc:
+                errors.append(str(exc).splitlines()[0])
             tmp.unlink(missing_ok=True)
-            return None
+        # pas de réseau : on retombera sur le fond flouté
+        log.warning("modèle de détection de visage indisponible (%s)", " ; ".join(errors))
+        return None
 
 
 def iter_frames(video: Path, start: float, duration: float, fps: float, width: int, height: int):

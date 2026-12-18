@@ -23,6 +23,7 @@ from .ingest import MediaPart
 from .models import Clip, Transcript, VideoMeta
 from .render import render_clip, validate_output
 from .shipper import Shipper
+from .timing import Timings
 from .transcribe import transcribe
 
 log = logging.getLogger(__name__)
@@ -87,17 +88,21 @@ class Pipeline:
         self.db.count_attempt(meta.id)
         media = self.root / "media"
         downloaded: list[Path] = []
+        timings = Timings()
         try:
             if meta.local_path is not None:
                 audio = Path(meta.local_path)
             else:
-                audio = ingest.download_audio(meta, media, cfg.ingest)
+                with timings.stage("download_audio"):
+                    audio = ingest.download_audio(meta, media, cfg.ingest)
                 downloaded.append(audio)
-            transcript = transcribe(audio, cfg.transcribe, language=lang,
-                                    cache=self.root / "transcripts" / f"{meta.id}.json")
+            with timings.stage("transcribe"):
+                transcript = transcribe(audio, cfg.transcribe, language=lang,
+                                        cache=self.root / "transcripts" / f"{meta.id}.json")
             usage = LLMUsage(model=cfg.highlights.model)
-            clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
-                                      extra_instructions=opts.extra_instructions, usage_out=usage)
+            with timings.stage("llm"):
+                clips = select_highlights(meta, transcript, cfg.highlights, max_clips=opts.max_clips,
+                                          extra_instructions=opts.extra_instructions, usage_out=usage)
             if usage.calls > 0:
                 self.db.record_llm_usage(
                     meta.id, usage.model, calls=usage.calls,
@@ -109,7 +114,8 @@ class Pipeline:
                 self.db.set_video(meta.id, meta.url, "skipped", error="aucun moment retenu")
                 return []
 
-            parts = self._fetch_video(meta, clips)
+            with timings.stage("download_sections"):
+                parts = self._fetch_video(meta, clips)
             if not meta.is_local:
                 downloaded += [p.path for p in parts]
             outputs = self._render_all(meta, clips, parts, transcript, cfg.shipper.targets(opts.accounts),
@@ -120,6 +126,7 @@ class Pipeline:
             self.db.set_video(meta.id, meta.url, "failed", error=str(exc)[:2000])
             raise
         finally:
+            self.db.record_timings(meta.id, timings.stages)
             if not cfg.ingest.keep_media:
                 for p in downloaded:
                     p.unlink(missing_ok=True)
@@ -154,16 +161,19 @@ class Pipeline:
         def render_one(i: int, clip: Clip) -> Path:
             part = next((p for p in parts if p.covers(clip.start, clip.end)), parts[0])
             out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
+            clip_timings = Timings()
             plan = render_clip(part.path, clip, words, out, cfg.render, work_dir=self.root / "work",
-                               models_dir=self.root / "models", offset=part.offset, language=transcript.language)
+                               models_dir=self.root / "models", offset=part.offset, language=transcript.language,
+                               timings=clip_timings)
             problems = self.output_problems(out, accounts)
             if problems:
                 rejected = self.root / "clips" / "rejected" / out.name
                 rejected.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(out, rejected)
                 raise RuntimeError(f"MP4 non conforme ({rejected}) : {' ; '.join(problems)}")
-            self.db.add_clip(meta.id, clip.start, clip.end, out,
-                             clip_meta(meta, clip, transcript, accounts, plan.layout, rights))
+            clip_id = self.db.add_clip(meta.id, clip.start, clip.end, out,
+                                       clip_meta(meta, clip, transcript, accounts, plan.layout, rights))
+            self.db.record_timings(meta.id, clip_timings.stages, clip_id=clip_id)
             return out
 
         outputs: list[Path] = []

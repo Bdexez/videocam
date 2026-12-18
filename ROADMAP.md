@@ -81,3 +81,10 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 5 : recadrage par plans, seuils relatifs, jump-cuts sur les mots + mots de remplissage, diarisation optionnelle
 - [x] Lot 6 : validation ffprobe des MP4, cryptography déclaré, secrets séparés + limite /login, droits par source, services systemd durcis
 - [x] Lot 7 : textes par plateforme (titre YouTube, légendes TikTok/Instagram, 2 variantes d'accroche) générés dans le même appel
+
+## 10. Chaîne vidéo : précision, qualité, temps (lots 0, A, B, C, D)
+- [x] Lot 0 : chronos par étape dans state.db (`videocam status`) et `videocam bench` (docs/BENCH.md)
+- [ ] Lot A : découpage précis
+- [ ] Lot B : cadrage
+- [ ] Lot C : performance
+- [ ] Lot D : contrôle qualité automatique

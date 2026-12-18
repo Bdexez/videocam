@@ -178,8 +178,10 @@ def status(config: Path = ConfigOpt) -> None:
     from .shipper import Shipper
 
     cfg = load_worker_config(config)
+    _print_timings(cfg)
     if not cfg.shipper.vps_url:
-        raise typer.BadParameter("shipper.vps_url n'est pas renseigné dans la config")
+        typer.echo("VPS non configuré (shipper.vps_url) : état des comptes indisponible")
+        return
     st = Shipper(cfg.shipper).status()
 
     def fmt(ts):
@@ -202,6 +204,70 @@ def status(config: Path = ConfigOpt) -> None:
             typer.echo(f"    dernière erreur : {a['last_error']}")
         if a.get("analytics_error"):
             typer.echo(f"    statistiques : {a['analytics_error']}")
+
+
+def _print_timings(cfg) -> None:
+    """Temps par étape de la chaîne vidéo, lus dans state.db (PC)."""
+    from .db import WorkerDB
+    from .timing import CLIP_STAGES, STAGE_LABELS, VIDEO_STAGES
+
+    db_path = cfg.workdir / "state.db"
+    if not db_path.exists():
+        return
+    summary = WorkerDB(db_path).timing_summary()
+    if not summary["videos"]:
+        return
+    typer.echo(f"Temps par étape (moyenne sur {summary['videos']} vidéo(s), {summary['clips']} clip(s)) :")
+    for key, label in VIDEO_STAGES.items():
+        if key in summary["per_video"]:
+            typer.echo(f"    {label:<30} {summary['per_video'][key]:8.1f} s / vidéo")
+    for key, label in CLIP_STAGES.items():
+        if key in summary["per_clip"]:
+            typer.echo(f"    {label:<30} {summary['per_clip'][key]:8.1f} s / clip")
+    last = summary["last"]
+    parts = " · ".join(f"{STAGE_LABELS.get(k, k)} {v:.1f} s" for k, v in last["video"].items())
+    typer.echo(f"  dernière vidéo {last['video_id']} : {parts or '—'}")
+    for clip_id, stages in last["clips"].items():
+        typer.echo(f"    clip {clip_id} : " + " · ".join(f"{STAGE_LABELS.get(k, k)} {v:.1f} s"
+                                                       for k, v in stages.items()))
+
+
+@app.command()
+def bench(config: Path = ConfigOpt,
+          case: list[str] | None = typer.Option(None, "--case", "-c", help="cas à lancer (répétable, défaut : tous)"),
+          file: Path | None = typer.Option(None, help="ajoute un fichier réel au bench"),
+          start: float = typer.Option(0.0, help="fichier réel : début du clip (s)"),
+          end: float = typer.Option(30.0, help="fichier réel : fin du clip (s)"),
+          encoder: str | None = typer.Option(None, help="surcharge render.encoder (auto | nvenc | x264)"),
+          out: Path | None = typer.Option(None, "--out", "-o", help="rapport JSON (défaut : data/bench/<date>.json)"),
+          compare: Path | None = typer.Option(None, help="rapport JSON précédent : tableau avant → après"),
+          markdown: bool = typer.Option(False, help="tableau en Markdown (description de PR)"),
+          keep: bool = typer.Option(False, help="garde les clips rendus dans data/bench/out"),
+          verbose: bool = False) -> None:
+    """Rend des vidéos de test générées par ffmpeg : secondes par étape, temps réel, taille, qualité."""
+    import json
+    from datetime import datetime
+
+    from . import bench as b
+    from .config import WorkerConfig, load_worker_config
+
+    _setup_logging(verbose)
+    cfg = load_worker_config(config) if config.exists() else WorkerConfig()
+    render_cfg = cfg.render.model_copy(update={"encoder": encoder} if encoder else {})
+    cases = [c for c in b.default_cases() if not case or c.name in case]
+    if file is not None:
+        cases.append(b.file_case(file, start, end))
+    if not cases:
+        raise typer.BadParameter(f"aucun cas ne correspond (disponibles : {', '.join(c.name for c in b.default_cases())})")
+    root = cfg.workdir / "bench"
+    report = b.run_bench(cases, render_cfg, root, keep=keep, log=typer.echo)
+    dest = b.save(report, out or root / f"{datetime.now():%Y%m%d-%H%M%S}.json")
+    typer.echo("")
+    typer.echo(b.format_table(report, markdown=markdown))
+    if compare is not None:
+        typer.echo("")
+        typer.echo(b.format_compare(json.loads(compare.read_text(encoding="utf-8")), report, markdown=markdown))
+    typer.echo(f"\nrapport : {dest}")
 
 
 @app.command()

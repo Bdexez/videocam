@@ -80,6 +80,7 @@ videocam doctor                             # ffmpeg, GPU, NVENC, police, disque
 videocam smoke llm                          # vrai appel à Claude sur une transcription fictive (tokens, coût)
 videocam smoke upload yt-main               # vrai upload de test, en privé, sur un compte du VPS
 videocam eval -m claude-sonnet-5-5 -m claude-haiku-5-5  # banc d'évaluation (docs/EVALUATION.md)
+videocam bench                              # bench de la chaîne vidéo : temps par étape, taille, qualité (docs/BENCH.md)
 videocam preview "https://www.youtube.com/watch?v=..."   # aperçu rapide en local sans envoyer au VPS
 videocam process "https://www.youtube.com/watch?v=..."   # traite une vidéo (URL ou fichier local)
 videocam run                                # mode automatique (arrêt propre SIGTERM/SIGINT)
@@ -208,6 +209,9 @@ src/videocam/
   highlights.py    API Claude / OpenAI (sortie JSON structurée, streaming, cache) + recalage sur les phrases
   evaluation.py    banc d'évaluation `videocam eval` (précision/rappel à IoU ≥ 0,5, coût, latence)
   smoke.py         tests réels minimaux `videocam smoke llm|upload`
+  bench.py         bench de la chaîne vidéo sur des sources ffmpeg synthétiques (`videocam bench`)
+  quality.py       indicateurs qualité d'un clip (loudness, pic, clics, noir, figé, plans au bord)
+  timing.py        chronométrage des étapes (table `timings` de state.db, `videocam status`)
   reframe.py       suivi de visage YuNet via ffmpeg, changements de plan, plan de recadrage, split 2 intervenants
   diarize.py       diarisation optionnelle (pyannote) : quel visage parle
   subtitles.py     sous-titres ASS « mot actif » + accroche

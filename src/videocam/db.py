@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS clips (
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clips_shipped ON clips(shipped);
+CREATE TABLE IF NOT EXISTS timings (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id   TEXT NOT NULL,
+    clip_id    INTEGER,                -- NULL : étape au niveau de la vidéo
+    stage      TEXT NOT NULL,
+    seconds    REAL NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS timings_video ON timings(video_id);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     video_id              TEXT NOT NULL REFERENCES videos(id),
@@ -134,6 +144,46 @@ class WorkerDB:
                  cache_creation_tokens, estimated_cost_usd, time.time()),
             )
             self.conn.commit()
+
+    def record_timings(self, video_id: str, stages: dict[str, float], clip_id: int | None = None) -> None:
+        if not stages:
+            return
+        now = time.time()
+        with self._lock:
+            self.conn.executemany(
+                "INSERT INTO timings(video_id, clip_id, stage, seconds, created_at) VALUES (?,?,?,?,?)",
+                [(video_id, clip_id, stage, float(sec), now) for stage, sec in stages.items()])
+            self.conn.commit()
+
+    def timing_summary(self, last_videos: int = 20) -> dict:
+        """Moyennes par étape sur les `last_videos` dernières vidéos chronométrées, et détail de la dernière.
+        Étapes vidéo : moyenne par vidéo ; étapes clip : moyenne par clip."""
+        with self._lock:
+            vids = [r["video_id"] for r in self.conn.execute(
+                "SELECT video_id, MAX(created_at) AS t FROM timings GROUP BY video_id ORDER BY t DESC LIMIT ?",
+                (last_videos,))]
+            if not vids:
+                return {"videos": 0, "per_video": {}, "per_clip": {}, "clips": 0, "last": None}
+            marks = ",".join("?" * len(vids))
+            per_video = {r["stage"]: r["s"] / len(vids) for r in self.conn.execute(
+                f"SELECT stage, SUM(seconds) AS s FROM timings WHERE clip_id IS NULL AND video_id IN ({marks}) "
+                "GROUP BY stage", vids)}
+            n_clips = self.conn.execute(
+                f"SELECT COUNT(DISTINCT clip_id) AS n FROM timings WHERE clip_id IS NOT NULL AND video_id IN ({marks})",
+                vids).fetchone()["n"]
+            per_clip = {r["stage"]: r["s"] / max(1, n_clips) for r in self.conn.execute(
+                f"SELECT stage, SUM(seconds) AS s FROM timings WHERE clip_id IS NOT NULL AND video_id IN ({marks}) "
+                "GROUP BY stage", vids)}
+            last = vids[0]
+            last_rows = self.conn.execute(
+                "SELECT clip_id, stage, seconds FROM timings WHERE video_id=? ORDER BY id", (last,)).fetchall()
+        detail: dict = {"video_id": last, "video": {}, "clips": {}}
+        for r in last_rows:
+            if r["clip_id"] is None:
+                detail["video"][r["stage"]] = r["seconds"]
+            else:
+                detail["clips"].setdefault(r["clip_id"], {})[r["stage"]] = r["seconds"]
+        return {"videos": len(vids), "per_video": per_video, "per_clip": per_clip, "clips": n_clips, "last": detail}
 
     def llm_usage_summary(self, video_id: str | None = None) -> dict:
         with self._lock:
