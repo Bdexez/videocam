@@ -127,7 +127,7 @@ def preview(
             out = dest_dir / f"{meta.id}_preview_{i:02d}_{slugify(clip.title)}.mp4"
             plan = render_clip(part.path, clip, words, out, cfg.render,
                                work_dir=cfg.workdir / "work", models_dir=cfg.workdir / "models",
-                               offset=part.offset)
+                               offset=part.offset, language=transcript.language)
             typer.echo(f"✔ {out}  [{plan.layout}, {clip.duration:.1f}s, score {clip.score}] — {clip.title}")
         if usage.calls:
             typer.echo(f"• IA ({usage.model}) : {usage.input_tokens} in / {usage.output_tokens} out "

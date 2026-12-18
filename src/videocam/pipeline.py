@@ -138,7 +138,7 @@ class Pipeline:
             part = next((p for p in parts if p.covers(clip.start, clip.end)), parts[0])
             out = self.root / "clips" / f"{meta.id}_{i:02d}_{slugify(clip.title)}.mp4"
             plan = render_clip(part.path, clip, words, out, cfg.render, work_dir=self.root / "work",
-                               models_dir=self.root / "models", offset=part.offset)
+                               models_dir=self.root / "models", offset=part.offset, language=transcript.language)
             self.db.add_clip(meta.id, clip.start, clip.end, out,
                              clip_meta(meta, clip, transcript, accounts, plan.layout))
             return out

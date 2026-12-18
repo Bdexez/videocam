@@ -9,6 +9,7 @@ visage sort durablement d'une zone morte, et il saute directement à la nouvelle
 from __future__ import annotations
 
 import logging
+import re
 import statistics
 import subprocess
 import threading
@@ -173,6 +174,49 @@ def track_faces(video: Path, start: float, end: float, model: Path | None, sampl
     return samples
 
 
+SCENE_TIME_RE = re.compile(r"pts_time:([0-9.]+)")
+
+
+def detect_scene_cuts(video: Path, start: float, duration: float, threshold: float = 0.3,
+                      min_gap: float = 0.5) -> list[float]:
+    """Changements de plan (score de scène ffmpeg), en secondes depuis le début du clip.
+
+    Analyse en basse résolution : quelques centièmes de seconde par minute de vidéo."""
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video),
+           "-an", "-sn", "-vf", f"scale=320:-2,select='gt(scene,{threshold})',metadata=print:file=-",
+           "-f", "null", "-"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    cuts: list[float] = []
+    for m in SCENE_TIME_RE.finditer(proc.stdout):
+        t = round(float(m.group(1)), 3)
+        if 0.2 < t < duration - 0.2 and (not cuts or t - cuts[-1] >= min_gap):
+            cuts.append(t)
+    return cuts
+
+
+def reset_activity_at_cuts(samples: list[Sample], cuts: list[float]) -> None:
+    """Le mouvement de bouche se mesure entre deux images : de part et d'autre d'un plan, il ne veut rien dire."""
+    for cut in cuts:
+        first = next((s for s in samples if s.t >= cut), None)
+        if first is not None:
+            for f in first.faces:
+                f.activity = 0.0
+
+
+def _shots(samples: list[Sample], cuts: list[float] | None) -> list[list[int]]:
+    """Indices des échantillons regroupés par plan."""
+    groups: list[list[int]] = [[]]
+    bounds = sorted(cuts or [])
+    k = 0
+    for i, s in enumerate(samples):
+        while k < len(bounds) and s.t >= bounds[k]:
+            if groups[-1]:
+                groups.append([])
+            k += 1
+        groups[-1].append(i)
+    return [g for g in groups if g]
+
+
 def _even(v: float) -> int:
     return int(v) // 2 * 2
 
@@ -187,19 +231,33 @@ def _is_split_pair(faces: list[Face], single_crop_w: int) -> tuple[Face, Face] |
     return None
 
 
+SPEAKER_BUCKET_FRAC = 120 / 1920   # largeur d'un « couloir » de visage suivi, en fraction de la largeur source
+SPEAKER_NEAR_FRAC = 160 / 1920     # distance max pour considérer que c'est le même visage
+
+
 def select_active_speaker(samples: list[Sample], min_activity: float = 0.008,
-                          switch_margin: float = 1.25) -> list[float | None]:
+                          switch_margin: float = 1.25, src_w: int | None = None,
+                          cuts: list[float] | None = None) -> list[float | None]:
     """Choisit l'intervenant actif à chaque instant (mouvement de bouche avec hystérésis),
-    en retombant sur le plus grand visage si aucun mouvement net n'est détecté."""
+    en retombant sur le plus grand visage si aucun mouvement net n'est détecté.
+
+    Les seuils sont des fractions de la largeur source (`src_w`, 1920 par défaut) : le comportement est le
+    même en 720p et en 4K. La mémoire est remise à zéro à chaque changement de plan (`cuts`)."""
+    width = float(src_w or 1920)
+    bucket_px = SPEAKER_BUCKET_FRAC * width
+    near_px = SPEAKER_NEAR_FRAC * width
     out: list[float | None] = []
-    # Mémoire lissée de l'activité par position horizontale (buckets de visages suivis)
     last_cx: float | None = None
-    ema: dict[int, float] = {}  # clé = bucket grossier de cx (100px)
+    ema: dict[int, float] = {}  # activité lissée par couloir horizontal
+    pending_cuts = sorted(cuts or [])
 
     def _bucket(cx: float) -> int:
-        return int(round(cx / 120.0))
+        return int(round(cx / bucket_px))
 
     for s in samples:
+        while pending_cuts and s.t >= pending_cuts[0]:
+            pending_cuts.pop(0)
+            last_cx, ema = None, {}
         if not s.faces:
             out.append(s.cx)
             continue
@@ -210,7 +268,6 @@ def select_active_speaker(samples: list[Sample], min_activity: float = 0.008,
             out.append(last_cx)
             continue
 
-        # Met à jour l'activité lissée de chaque visage présent
         scores: list[tuple[Face, float]] = []
         for face in s.faces:
             b = _bucket(face.cx)
@@ -224,17 +281,14 @@ def select_active_speaker(samples: list[Sample], min_activity: float = 0.008,
             # Pas d'activité vocale claire : on garde l'interlocuteur précédent s'il est toujours visible
             if previous_cx is not None:
                 nearest = min(s.faces, key=lambda f: abs(f.cx - previous_cx))
-                if abs(nearest.cx - previous_cx) < max(nearest.w * 1.5, 160.0):
-                    chosen = nearest
-                else:
-                    chosen = s.faces[0]
+                chosen = nearest if abs(nearest.cx - previous_cx) < max(nearest.w * 1.5, near_px) else s.faces[0]
             else:
                 chosen = s.faces[0]
         else:
             chosen = best_face
             if previous_cx is not None:
                 prev_pair = min(scores, key=lambda x: abs(x[0].cx - previous_cx))
-                if (abs(prev_pair[0].cx - previous_cx) < max(prev_pair[0].w * 1.5, 160.0)
+                if (abs(prev_pair[0].cx - previous_cx) < max(prev_pair[0].w * 1.5, near_px)
                         and prev_pair[1] >= min_activity
                         and best_score < prev_pair[1] * switch_margin):
                     chosen = prev_pair[0]
@@ -268,29 +322,29 @@ def plan_split(samples: list[Sample], src_w: int, src_h: int, single_crop_w: int
     return regions
 
 
-def _build_crop_keyframes(samples: list[Sample], targets: list[float | None], src_w: int, crop_w: int,
-                          deadzone_ratio: float = 0.12, hold_s: float = 0.6,
-                          t_origin: float = 0.0) -> list[tuple[float, int]]:
-    valid = [cx for cx in targets if cx is not None]
-    center = (src_w - crop_w) // 2 // 2 * 2
-    if not valid:
-        return [(0.0, center)]
+def _shot_keyframes(samples: list[Sample], targets: list[float | None], src_w: int, crop_w: int,
+                    deadzone_ratio: float, hold_s: float, shot_start: float,
+                    initial: float | None) -> tuple[list[tuple[float, int]], float | None]:
+    """Trajectoire d'un plan : position au début du plan, puis sauts quand le visage sort durablement de
+    la zone morte. Temps absolus (depuis le début du clip). Renvoie aussi la position finale (cx)."""
+    def to_x(cx: float) -> int:
+        x = int(round(cx - crop_w / 2))
+        return max(0, min(src_w - crop_w, x)) // 2 * 2
 
+    valid = [cx for cx in targets if cx is not None]
+    if not valid:  # plan sans visage (plan de coupe) : le cadre ne bouge pas
+        return ([(shot_start, to_x(initial))] if initial is not None else []), initial
     filled: list[float] = []
     last = valid[0]
     for cx in targets:
         last = cx if cx is not None else last
         filled.append(last)
-    smooth = [statistics.median(filled[max(0, i - 2): i + 3]) for i in range(len(filled))]
-
-    def to_x(cx: float) -> int:
-        x = int(round(cx - crop_w / 2))
-        return max(0, min(src_w - crop_w, x)) // 2 * 2
+    smooth = [statistics.median(filled[max(0, i - 2): i + 3]) for i in range(len(filled))]  # médiane intra-plan
 
     deadzone = crop_w * deadzone_ratio
     big_jump = crop_w * 0.5
     current = smooth[0]
-    keyframes = [(0.0, to_x(current))]
+    keyframes = [(shot_start, to_x(current))]
     run_start: int | None = None
     for i, cx in enumerate(smooth):
         if abs(cx - current) <= deadzone:
@@ -301,19 +355,56 @@ def _build_crop_keyframes(samples: list[Sample], targets: list[float | None], sr
         held = samples[i].t - samples[run_start].t
         if held >= hold_s or abs(cx - current) >= big_jump:
             current = statistics.median(smooth[run_start: i + 1])
-            t_switch = max(0.0, samples[run_start].t - t_origin)
+            t_switch = max(shot_start, samples[run_start].t)
             x = to_x(current)
             if keyframes and t_switch - keyframes[-1][0] < 0.4:
                 keyframes[-1] = (keyframes[-1][0], x)
             elif x != keyframes[-1][1]:
-                keyframes.append((round(t_switch, 3), x))
+                keyframes.append((t_switch, x))
             run_start = None
-    return keyframes
+    return keyframes, current
+
+
+def _build_crop_keyframes(samples: list[Sample], targets: list[float | None], src_w: int, crop_w: int,
+                          deadzone_ratio: float = 0.12, hold_s: float = 0.6,
+                          t_origin: float = 0.0, cuts: list[float] | None = None) -> list[tuple[float, int]]:
+    """Keyframes (t relatif à `t_origin`, x) : à chaque changement de plan, keyframe forcé à la nouvelle
+    position et suivi réinitialisé (pas de zone morte ni de délai, la médiane ne traverse pas la coupe)."""
+    center = (src_w - crop_w) // 2 // 2 * 2
+    if not any(cx is not None for cx in targets):
+        return [(0.0, center)]
+    raw: list[tuple[float, int]] = []
+    position: float | None = None
+    for n, idx in enumerate(_shots(samples, cuts)):
+        start = t_origin if n == 0 else samples[idx[0]].t
+        if n > 0 and cuts:  # le plan commence à la coupe, pas au premier échantillon qui la suit
+            start = max((c for c in cuts if c <= samples[idx[0]].t), default=start)
+        kf, position = _shot_keyframes([samples[i] for i in idx], [targets[i] for i in idx], src_w, crop_w,
+                                       deadzone_ratio, hold_s, start, position)
+        raw.extend(kf)
+    if not raw:
+        return [(0.0, center)]
+    out: list[tuple[float, int]] = []
+    for t, x in raw:
+        rel = round(max(0.0, t - t_origin), 3)
+        if out and rel - out[-1][0] < 1e-6:
+            out[-1] = (out[-1][0], x)
+        elif not out or x != out[-1][1]:
+            out.append((rel, x))
+    if out[0][0] > 0:  # plans sans visage au début : on démarre sur la première position connue
+        out[0] = (0.0, out[0][1])
+    return out
+
+
+def _snap_to_cut(t: float, cuts: list[float] | None, tolerance: float = 0.7) -> float:
+    """Une bascule crop <-> split tombe sur le changement de plan voisin s'il y en a un."""
+    near = [c for c in (cuts or []) if abs(c - t) <= tolerance]
+    return round(min(near, key=lambda c: abs(c - t)), 3) if near else t
 
 
 def _plan_dynamic_segments(samples: list[Sample], targets: list[float | None], src_w: int, src_h: int,
                            crop_w: int, deadzone_ratio: float, hold_s: float,
-                           min_segment_s: float = 2.0) -> list[CropSegment] | None:
+                           min_segment_s: float = 2.0, cuts: list[float] | None = None) -> list[CropSegment] | None:
     """Détecte les transitions stables entre plans 1 personne (crop) et 2 personnes (split)."""
     if len(samples) < 4:
         return None
@@ -354,15 +445,16 @@ def _plan_dynamic_segments(samples: list[Sample], targets: list[float | None], s
     for idx, (mode, a, b) in enumerate(runs):
         seg_samples = samples[a:b]
         seg_targets = targets[a:b]
-        t_start = 0.0 if idx == 0 else round(samples[a].t, 3)
-        t_end = None if idx == len(runs) - 1 else round(samples[b].t, 3)
+        t_start = 0.0 if idx == 0 else _snap_to_cut(round(samples[a].t, 3), cuts)
+        t_end = None if idx == len(runs) - 1 else _snap_to_cut(round(samples[b].t, 3), cuts)
         if mode == "split":
             regions = plan_split(seg_samples, src_w, src_h, crop_w, min_ratio=0.4)
             if regions:
                 segments.append(CropSegment(start=t_start, end=t_end, layout="split", regions=regions))
                 continue
         kf = _build_crop_keyframes(seg_samples, seg_targets, src_w, crop_w,
-                                   deadzone_ratio=deadzone_ratio, hold_s=hold_s, t_origin=t_start)
+                                   deadzone_ratio=deadzone_ratio, hold_s=hold_s, t_origin=t_start,
+                                   cuts=[c for c in (cuts or []) if c > t_start])
         segments.append(CropSegment(start=t_start, end=t_end, layout="crop", keyframes=kf))
 
     # Fusionne d'éventuels segments adjacents retombés tous les deux sur "crop"
@@ -384,17 +476,22 @@ def _plan_dynamic_segments(samples: list[Sample], targets: list[float | None], s
 
 def plan_crop(samples: list[Sample], src_w: int, src_h: int, layout: str = "auto",
               deadzone_ratio: float = 0.12, hold_s: float = 0.6, min_face_ratio: float = 0.5,
-              allow_split: bool = True, allow_dynamic: bool = True) -> CropPlan:
+              allow_split: bool = True, allow_dynamic: bool = True, cuts: list[float] | None = None,
+              speaker_targets: list[float | None] | None = None) -> CropPlan:
+    """`cuts` : changements de plan (s depuis le début du clip). `speaker_targets` : position de
+    l'intervenant actif imposée par la diarisation (None là où elle ne sait pas)."""
     crop_h = src_h - src_h % 2
     crop_w = int(round(src_h * 9 / 16)) // 2 * 2
-    targets = select_active_speaker(samples)
+    targets = select_active_speaker(samples, src_w=src_w, cuts=cuts)
+    if speaker_targets is not None:
+        targets = [d if d is not None else t for d, t in zip(speaker_targets, targets)]
     valid = [cx for cx in targets if cx is not None]
     face_ratio = len(valid) / len(samples) if samples else 0.0
 
     if src_w <= crop_w:  # source déjà verticale
         return CropPlan("fit", src_w, src_h, [(0.0, 0)], face_ratio)
     if layout == "auto" and allow_split and allow_dynamic and face_ratio >= min_face_ratio:
-        dyn = _plan_dynamic_segments(samples, targets, src_w, src_h, crop_w, deadzone_ratio, hold_s)
+        dyn = _plan_dynamic_segments(samples, targets, src_w, src_h, crop_w, deadzone_ratio, hold_s, cuts=cuts)
         if dyn:
             return CropPlan("dynamic", crop_w, crop_h, [(0.0, 0)], face_ratio, segments=dyn)
     if layout == "split" or (layout == "auto" and allow_split):
@@ -404,5 +501,6 @@ def plan_crop(samples: list[Sample], src_w: int, src_h: int, layout: str = "auto
     if layout == "blur" or (layout in ("auto", "split") and face_ratio < min_face_ratio):
         return CropPlan("blur", crop_w, crop_h, [(0.0, 0)], face_ratio)
 
-    keyframes = _build_crop_keyframes(samples, targets, src_w, crop_w, deadzone_ratio=deadzone_ratio, hold_s=hold_s)
+    keyframes = _build_crop_keyframes(samples, targets, src_w, crop_w, deadzone_ratio=deadzone_ratio, hold_s=hold_s,
+                                      cuts=cuts)
     return CropPlan("crop", crop_w, crop_h, keyframes, face_ratio)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from .config import RenderConfig
 from .models import Clip, Word
-from .reframe import CropPlan, ensure_face_model, plan_crop, track_faces
+from .reframe import CropPlan, detect_scene_cuts, ensure_face_model, plan_crop, reset_activity_at_cuts, track_faces
 from .subtitles import build_ass, clip_words
 
 log = logging.getLogger(__name__)
@@ -170,6 +171,41 @@ def compute_kept_segments(duration: float, silences: list[tuple[float, float]],
     return kept or [(0.0, duration)]
 
 
+FILLER_STRIP = ".,!?…;:\"'«»()[]-– "
+
+
+def normalize_word(text: str) -> str:
+    return text.lower().strip(FILLER_STRIP)
+
+
+def plan_word_cuts(words: list[Word], duration: float, min_gap: float, keep_s: float = 0.25,
+                   fillers: set[str] | frozenset[str] = frozenset()) -> tuple[list[tuple[float, float]], list[Word]]:
+    """Jump-cuts calculés depuis les mots Whisper (temps relatifs au clip) au lieu du niveau sonore :
+    un trou entre deux mots ≥ `min_gap` est raccourci à `keep_s` ; un mot de remplissage est retiré avec
+    les pauses qui l'entourent. Renvoie les segments gardés et les mots restants (pour les sous-titres)."""
+    is_filler = [normalize_word(w.text) in fillers for w in words]
+    kept_words = [w for w, f in zip(words, is_filler) if not f]
+    if not kept_words:
+        return [(0.0, duration)], words
+    silences: list[tuple[float, float]] = []
+    first_kept = next(i for i, f in enumerate(is_filler) if not f)
+    if first_kept > 0:  # remplissage en tout début de clip
+        silences.append((words[0].start, words[first_kept].start))
+    prev = words[first_kept]
+    had_filler = False
+    for w, filler in zip(words[first_kept + 1:], is_filler[first_kept + 1:]):
+        if filler:
+            had_filler = True
+            continue
+        gap = w.start - prev.end
+        if gap >= min_gap or (had_filler and gap > keep_s):
+            silences.append((prev.end, w.start))
+        prev, had_filler = w, False
+    if had_filler:  # remplissage en toute fin
+        silences.append((prev.end, words[-1].end))
+    return compute_kept_segments(duration, silences, keep_s=keep_s), kept_words
+
+
 def remap_time(t: float, kept: list[tuple[float, float]]) -> float:
     """Projette un instant d'origine dans la timeline compactée après jump-cuts."""
     acc = 0.0
@@ -252,10 +288,11 @@ def video_filter(plan: CropPlan, cfg: RenderConfig, ass_name: str, cmd_name: str
 
 
 def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: RenderConfig,
-                work_dir: Path, models_dir: Path, offset: float = 0.0) -> CropPlan:
+                work_dir: Path, models_dir: Path, offset: float = 0.0, language: str | None = None) -> CropPlan:
     """Rend `clip` depuis `video` vers `out`. `words` : mots de toute la vidéo (temps absolus).
 
     `offset` : position dans la vidéo d'origine du début de `video` (section téléchargée seule).
+    `language` : langue de la transcription (choix de la liste des mots de remplissage).
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -270,17 +307,34 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         model = ensure_face_model(models_dir)
         samples = track_faces(video, local_start, local_start + duration, model, cfg.face_sample_fps,
                               src_size=(src_w, src_h))
-    plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split)
+    cuts = detect_scene_cuts(video, local_start, duration, cfg.scene_threshold) if samples and cfg.scene_detection \
+        else []
+    reset_activity_at_cuts(samples, cuts)
+    speaker_targets = None
+    if cfg.diarization and samples and info.has_audio:
+        from .diarize import diarize_clip, diarized_targets
 
-    # Optionnel : suppression douce des longs silences internes (jump-cuts)
+        turns = diarize_clip(video, local_start, duration, cfg)
+        if turns:
+            speaker_targets = diarized_targets(samples, turns, src_w)
+    plan = plan_crop(samples, src_w, src_h, cfg.layout, allow_split=cfg.allow_split, cuts=cuts,
+                     speaker_targets=speaker_targets)
+
+    # Optionnel : jump-cuts (trous entre les mots ou silences) et suppression des mots de remplissage
     kept: list[tuple[float, float]] = [(0.0, duration)]
-    if cfg.trim_silences and info.has_audio:
-        silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db, cfg.min_silence_s)
-        kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
+    c_words = clip_words(words, clip.start, clip.end)
+    lang = (language or "").split("-")[0].lower()
+    fillers = {normalize_word(f) for f in cfg.filler_words.get(lang, [])} if cfg.remove_fillers else set()
+    if (cfg.trim_silences or fillers) and info.has_audio:
+        min_gap = cfg.min_silence_s if cfg.trim_silences else math.inf
+        if cfg.jump_cut_source == "words" and c_words:
+            kept, c_words = plan_word_cuts(c_words, duration, min_gap, cfg.silence_keep_s, fillers)
+        elif cfg.trim_silences:
+            silences = detect_silences(video, local_start, duration, cfg.silence_threshold_db, cfg.min_silence_s)
+            kept = compute_kept_segments(duration, silences, keep_s=cfg.silence_keep_s)
     has_jump_cuts = len(kept) > 1
     out_duration = sum(b - a for a, b in kept) if has_jump_cuts else duration
 
-    c_words = clip_words(words, clip.start, clip.end)
     if has_jump_cuts:
         c_words = remap_words(c_words, kept)
 
@@ -381,8 +435,9 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
         for name in tmp_files:
             (work_dir / name).unlink(missing_ok=True)
         tmp_out.unlink(missing_ok=True)
-    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s%s)", out.name, plan.layout, out_duration,
+    log.info("clip rendu : %s (%s, %.1fs, visages %.0f%%, %s%s%s%s%s%s)", out.name, plan.layout, out_duration,
              plan.face_ratio * 100, encoder, ", HDR->SDR" if info.is_hdr else "",
              ", sans audio" if not info.has_audio else "",
-             ", jump-cuts" if has_jump_cuts else "")
+             ", jump-cuts" if has_jump_cuts else "", f", {len(cuts)} plan(s)" if cuts else "",
+             ", diarisation" if speaker_targets else "")
     return plan

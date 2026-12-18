@@ -252,6 +252,13 @@ class SubtitleStyle(BaseModel):
         return self
 
 
+# Mots de remplissage supprimés par `render.remove_fillers`, par langue (code ISO de la transcription)
+DEFAULT_FILLERS: dict[str, list[str]] = {
+    "fr": ["euh", "euhh", "heu", "hum", "hmm", "bah"],
+    "en": ["um", "umm", "uh", "uhm", "erm", "hmm"],
+}
+
+
 class RenderConfig(BaseModel):
     width: int = Field(default=1080, ge=64)
     height: int = Field(default=1920, ge=64)
@@ -267,11 +274,22 @@ class RenderConfig(BaseModel):
     hook_seconds: float = Field(default=3.0, ge=0.0)
     face_sample_fps: float = Field(default=3.0, gt=0.0)
     workers: int = Field(default=2, ge=1)
+    # Changements de plan : keyframe forcé et suivi du visage réinitialisé à chaque coupe (score de scène ffmpeg)
+    scene_detection: bool = True
+    scene_threshold: float = Field(default=0.3, gt=0.0, lt=1.0)
     # Suppression douce des longs silences internes (jump-cuts courts)
     trim_silences: bool = False
-    silence_threshold_db: float = Field(default=-35.0, ge=-80.0, le=0.0)
+    # "words" : trous entre les mots horodatés de Whisper ; "silence" : détection de silence ffmpeg (bruit de fond)
+    jump_cut_source: Literal["words", "silence"] = "words"
+    silence_threshold_db: float = Field(default=-35.0, ge=-80.0, le=0.0)   # source "silence" uniquement
     min_silence_s: float = Field(default=0.8, ge=0.2)
     silence_keep_s: float = Field(default=0.25, ge=0.05)
+    remove_fillers: bool = False          # coupe les mots de remplissage (« euh », « um »...) de `filler_words`
+    filler_words: dict[str, list[str]] = Field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_FILLERS.items()})
+    # Diarisation audio pour choisir l'intervenant actif (extra `diarize` : pyannote.audio, jeton Hugging Face)
+    diarization: bool = False
+    diarization_model: str = "pyannote/speaker-diarization-3.1"
+    diarization_token_env: str = "HUGGINGFACE_TOKEN"
     # Filigrane / branding discret (renforce l'originalité éditoriale)
     watermark_text: str | None = None
     watermark_opacity: float = Field(default=0.35, ge=0.05, le=1.0)

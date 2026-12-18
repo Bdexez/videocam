@@ -176,6 +176,18 @@ La commande répond quand la plateforme a fini (jusqu'à une quinzaine de minute
 `reconnexion nécessaire` signifie que le jeton du compte est refusé : rouvre le lien affiché. Pense à
 supprimer les vidéos de test depuis YouTube Studio et l'appli TikTok.
 
+### Optionnel : diarisation (qui parle)
+
+Sur les podcasts à plusieurs, `render.diarization: true` identifie les tours de parole à l'oreille et cadre
+le visage de celui qui parle, au lieu de se fier seulement au mouvement des lèvres. Il faut :
+
+1. `pip install -e ".[worker,diarize]"` (pyannote.audio, plusieurs centaines de Mo avec PyTorch) ;
+2. un compte Hugging Face, accepter les conditions des modèles `pyannote/speaker-diarization-3.1` et
+   `pyannote/segmentation-3.0`, puis créer un jeton (lecture) → `HUGGINGFACE_TOKEN` dans `.env`.
+
+Sans l'un ou l'autre, le rendu continue sans diarisation (avertissement dans les journaux). Teste sur une
+vidéo avec `videocam preview <url> --layout crop` et compare avec `diarization: false`.
+
 ## 9. Lancement
 
 ```bash

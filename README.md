@@ -44,8 +44,13 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
   cohérente avec `min_score: 70` ; nombre de clips proportionnel à la durée (`minutes_per_clip`) ;
 - providers interchangeables : Anthropic (défaut) ou OpenAI (`provider: openai`, `OPENAI_API_KEY`) ;
 - ligne éditoriale globale et par source (`extra_instructions`) ;
-- mise en page automatique : suivi de l'**interlocuteur actif** (mouvement zone bouche/visage),
-  **split haut/bas** et **transitions dynamiques crop/split** au sein d'un même clip, sinon fond flouté ;
+- mise en page automatique : suivi de l'**interlocuteur actif** (mouvement zone bouche/visage, seuils
+  relatifs à la largeur de la source), **split haut/bas** et **transitions dynamiques crop/split** au sein
+  d'un même clip, sinon fond flouté ; **changements de plan détectés** (score de scène ffmpeg) : recadrage
+  net sur la coupe, suivi réinitialisé, bascules crop/split calées sur les coupes ; **diarisation** audio
+  optionnelle (`render.diarization`, pyannote) pour savoir qui parle ;
+- **jump-cuts calculés sur les mots Whisper** (trous entre les mots, pas le niveau sonore) et suppression
+  optionnelle des mots de remplissage (« euh », « um »...) par langue, sous-titres recalés ;
 - conversion **HDR → SDR** automatique, gestion des vidéos sans piste audio, presets de sous-titres
   (`default`, `hormozi`, `clean`, `box`, `neon`) dans les *safe zones* UI, jump-cuts doux optionnels,
   filigrane discret et musique de fond avec *ducking* audio ;
@@ -194,7 +199,8 @@ src/videocam/
   highlights.py    API Claude / OpenAI (sortie JSON structurée, streaming, cache) + recalage sur les phrases
   evaluation.py    banc d'évaluation `videocam eval` (précision/rappel à IoU ≥ 0,5, coût, latence)
   smoke.py         tests réels minimaux `videocam smoke llm|upload`
-  reframe.py       suivi de visage YuNet via ffmpeg, plan de recadrage, split 2 intervenants
+  reframe.py       suivi de visage YuNet via ffmpeg, changements de plan, plan de recadrage, split 2 intervenants
+  diarize.py       diarisation optionnelle (pyannote) : quel visage parle
   subtitles.py     sous-titres ASS « mot actif » + accroche
   render.py        rendu ffmpeg une passe, NVENC/x264
   pipeline.py      orchestration, rendu parallèle, contre-pression, boucle automatique

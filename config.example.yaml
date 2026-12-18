@@ -62,7 +62,17 @@ render:
   quality: 20
   workers: 2                      # clips rendus en parallèle
   hook_overlay: true
+  scene_detection: true           # changement de plan : recadrage immédiat, suivi du visage réinitialisé
+  scene_threshold: 0.3            # sensibilité (score de scène ffmpeg, 0-1 ; plus bas = plus de coupes)
   trim_silences: false            # suppression douce des longs silences internes (jump-cuts courts)
+  jump_cut_source: words          # words (trous entre les mots Whisper) | silence (niveau sonore)
+  min_silence_s: 0.8              # trou minimal raccourci...
+  silence_keep_s: 0.25            # ...à cette durée
+  remove_fillers: false           # coupe « euh », « um »... (listes par langue dans filler_words)
+  # filler_words:
+  #   fr: [euh, heu, hum, bah]
+  #   en: [um, uh, erm]
+  diarization: false              # qui parle (pyannote.audio) pour cadrer le bon visage : pip install -e ".[diarize]"
   # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres
   # watermark_opacity: 0.35
   # bg_music: ./assets/bgm.mp3    # piste musicale de fond optionnelle avec ducking sous la voix
