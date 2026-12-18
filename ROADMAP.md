@@ -44,8 +44,8 @@ Légende : [x] fait · [ ] à faire
 - [ ] créer la clé API Anthropic
 - [ ] créer les apps développeur : Google Cloud (OAuth « Application Web »), TikTok for Developers
       (Content Posting API), Meta (Instagram API with Instagram Login)
-- [ ] remplir le `.env` du VPS et déclarer tes comptes dans `publisher.yaml`
-- [ ] connecter chaque compte via `https://<vps>/dashboard` (cookie de session avec `VIDEOCAM_TOKEN`) puis `https://<vps>/oauth/<compte>/start`
+- [ ] remplir le `.env` du VPS
+- [ ] ajouter chaque compte depuis `https://<vps>/dashboard` (« Ajouter un compte » : plateforme → autorisation → réglages)
 - [ ] demander l'audit TikTok (sinon publications privées uniquement) et l'audit / extension de quota YouTube
 - [ ] vérifier les droits sur les sources (tes vidéos, programmes de clipping, autorisations écrites)
 
@@ -90,3 +90,14 @@ Légende : [x] fait · [ ] à faire
 - [ ] Lot B2 : zoom adaptatif, intervenant actif par corrélation avec l'enveloppe de parole, contenu sans visage (suivi du mouvement, stack)
 - [ ] Lot C : performance
 - [ ] Lot D : contrôle qualité automatique
+
+## 11. Autonomie : « je n'ai qu'à créer des comptes » (lots 1 → 9)
+- [x] Lot 1 : comptes en base (import auto du YAML), ajout / modification / suppression depuis le dashboard, prise en compte à chaud, profil lu à la connexion
+- [ ] Lot 2 : bibliothèque de clips et redistribution vers les nouveaux comptes
+- [ ] Lot 3 : config du worker centralisée, appairage, battement de cœur, prévision de stock
+- [ ] Lot 4 : sources automatiques par niche (droits déclarés obligatoires)
+- [ ] Lot 5 : passe de montage par compte
+- [ ] Lot 6 : garde-fous de publication
+- [ ] Lot 7 : maintenance autonome
+- [ ] Lot 8 : plateformes (quota partagé, audits, créneaux appris, validation Telegram)
+- [ ] Lot 9 : faux serveurs et test de bout en bout

@@ -6,6 +6,7 @@
 - POST /api/jobs/{id}/retry|cancel   gestion manuelle d'un job
 - POST /api/accounts/{nom}/resume    lève la pause d'un compte
 - POST /api/accounts/{nom}/smoke-upload  upload de test en privé (videocam smoke upload)
+- GET|POST /api/accounts · PATCH|DELETE /api/accounts/{nom}   comptes gérés en base (ajout depuis le dashboard)
 - GET  /api/check                    vérifie chaque compte auprès de sa plateforme, sans rien publier
 - GET  /login · POST /login|logout   cookie de session (HttpOnly, Secure, SameSite=Lax), 5 échecs/min par IP
 - GET  /dashboard                    tableau de bord HTML (protégé par cookie de session ou Bearer)
@@ -27,6 +28,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -54,6 +56,7 @@ from .store import Store
 log = logging.getLogger("videocam.publisher")
 
 SESSION_COOKIE = "videocam_session"
+ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{1,39}")
 # Trois secrets distincts ; chacun retombe sur VIDEOCAM_TOKEN s'il n'est pas défini (anciennes installations).
 API_TOKEN_ENV = "VIDEOCAM_API_TOKEN"                    # jeton Bearer du PC (POST /api/clips, /api/status...)
 DASHBOARD_PASSWORD_ENV = "VIDEOCAM_DASHBOARD_PASSWORD"  # mot de passe du formulaire /login
@@ -150,13 +153,126 @@ class Publisher:
         self.store.reset_running()
         self._stop = threading.Event()
         self._enqueue_lock = threading.Lock()
-        self._executors = {a.name: ThreadPoolExecutor(1, thread_name_prefix=f"pub-{a.name}")
-                           for a in cfg.accounts}
+        self._accounts_lock = threading.RLock()
+        self._executors: dict[str, ThreadPoolExecutor] = {}
         self._inflight: dict[str, Future] = {}
+        self.import_yaml_accounts(cfg.accounts)
+        self.reload_accounts()
         self.clock = time.time  # remplaçable dans les tests
         self.notifier = Notifier(cfg.notifications, clock=lambda: self.clock())
         self.login_limiter = LoginLimiter(cfg.login_attempts_per_minute)
         self._last_summary_day: str | None = None
+
+    # ------------------------------------------------------------------ comptes (base SQLite)
+    def import_yaml_accounts(self, accounts: list[AccountConfig]) -> int:
+        """Importe les comptes de publisher.yaml dans la base (premier démarrage, ou compte ajouté au YAML).
+        Tant qu'un compte n'a pas été modifié depuis le dashboard, le YAML reste sa source et ses changements
+        sont repris au démarrage ; après une modification au dashboard, la base l'emporte. Un compte
+        supprimé depuis le dashboard n'est pas réimporté."""
+        n = 0
+        for a in accounts:
+            row = self.store.account_row(a.name)
+            settings = a.model_dump(mode="json")
+            if row is None or (row["source"] == "yaml" and not row["deleted"] and row["settings"] != settings):
+                self.store.save_account(a.name, a.platform, settings, source="yaml")
+                n += 1
+        if n:
+            log.info("%d compte(s) repris de publisher.yaml dans la base", n)
+        in_yaml = {a.name for a in accounts}
+        for row in self.store.account_rows():
+            if row["source"] == "yaml" and row["name"] not in in_yaml:
+                log.warning("%s n'est plus dans publisher.yaml mais reste en base : supprime-le depuis le "
+                            "tableau de bord si c'est voulu", row["name"])
+        return n
+
+    def reload_accounts(self) -> None:
+        """Recharge les comptes depuis la base, à chaud : la boucle voit la nouvelle liste au tour suivant,
+        les executors des comptes retirés s'arrêtent une fois leur publication en cours terminée."""
+        accounts = [AccountConfig.model_validate(r["settings"]) for r in self.store.account_rows()]
+        with self._accounts_lock:
+            self.cfg.accounts = accounts
+            active = {a.name for a in accounts if a.enabled}
+            for name in list(self._executors):
+                if name not in active:
+                    self._retire(name)
+
+    def _executor(self, name: str) -> ThreadPoolExecutor:
+        with self._accounts_lock:
+            ex = self._executors.get(name)
+            if ex is None:
+                ex = self._executors[name] = ThreadPoolExecutor(1, thread_name_prefix=f"pub-{name}")
+            return ex
+
+    def _retire(self, name: str) -> None:
+        """Arrête l'executor d'un compte désactivé ou supprimé, sans interrompre l'upload en cours."""
+        ex = self._executors.pop(name, None)
+        if ex is None:
+            return
+        fut = self._inflight.get(name)
+        if fut is not None and not fut.done():
+            log.info("%s désactivé : la publication en cours se termine d'abord", name)
+            def _shutdown(_f: Future, ex: ThreadPoolExecutor = ex) -> None:
+                ex.shutdown(wait=False)
+
+            fut.add_done_callback(_shutdown)
+        else:
+            ex.shutdown(wait=False)
+
+    def account_defaults(self, platform: str) -> dict:
+        """Réglages préremplis d'un nouveau compte (étape 3 de l'ajout depuis le dashboard)."""
+        per_day = {"youtube": 4, "tiktok": 5, "instagram": 4}.get(platform, 3)
+        return {"timezone": self.cfg.timezone, "max_per_day": per_day, "slots": [], "window": ["09:00", "23:00"],
+                "languages": None, "niche": ""}
+
+    def create_account(self, name: str, platform: str) -> AccountConfig:
+        if not ACCOUNT_NAME.fullmatch(name):
+            raise HTTPException(400, "nom de compte : 2 à 40 caractères, lettres minuscules, chiffres, - ou _")
+        row = self.store.account_row(name)
+        if row is not None and not row["deleted"]:
+            raise HTTPException(409, f"le compte {name} existe déjà")
+        try:
+            account = AccountConfig.model_validate({"name": name, "platform": platform, "enabled": False,
+                                                    **self.account_defaults(platform)})
+        except ValueError as exc:
+            raise HTTPException(400, f"compte invalide : {exc}") from exc
+        self.store.save_account(name, platform, account.model_dump(mode="json"), configured=False)
+        self.reload_accounts()
+        log.info("compte %s (%s) ajouté depuis le dashboard, en attente de connexion", name, platform)
+        return account
+
+    def update_account(self, name: str, changes: dict) -> AccountConfig:
+        row = self.store.account_row(name)
+        if row is None or row["deleted"]:
+            raise HTTPException(404, "compte inconnu")
+        changes = {k: v for k, v in changes.items() if k not in ("name", "platform")}
+        try:
+            account = AccountConfig.model_validate(row["settings"] | changes)
+        except ValueError as exc:
+            raise HTTPException(400, f"réglages invalides : {exc}") from exc
+        self.store.save_account(name, row["platform"], account.model_dump(mode="json"), source="dashboard",
+                                configured=True)
+        self.reload_accounts()
+        return account
+
+    def delete_account(self, name: str) -> int:
+        row = self.store.account_row(name)
+        if row is None or row["deleted"]:
+            raise HTTPException(404, "compte inconnu")
+        cancelled = self.store.mark_account_deleted(name)
+        self.reload_accounts()
+        log.info("compte %s supprimé (%d job(s) annulé(s))", name, cancelled)
+        return cancelled
+
+    def refresh_profile(self, account: AccountConfig) -> dict | None:
+        try:
+            profile = platforms.fetch_profile(account, self.store)
+        except platforms.NotProfessionalError:
+            raise
+        except Exception as exc:
+            log.info("profil de %s illisible : %s", account.name, exc)
+            return None
+        self.store.set_account_profile(account.name, profile)
+        return profile
 
     def zone(self, account: AccountConfig) -> ZoneInfo:
         return ZoneInfo(account.timezone or self.cfg.timezone)
@@ -215,7 +331,7 @@ class Publisher:
             raise HTTPException(409, f"une publication est déjà en cours sur {account.name}")
         if not self.store.claim_now(job_id, self.clock()):
             raise HTTPException(409, f"job {job_id} non publiable (statut actuel : {job['status']})")
-        self._inflight[account.name] = self._executors[account.name].submit(self.run_job, account, job)
+        self._inflight[account.name] = self._executor(account.name).submit(self.run_job, account, job)
         return {"ok": True, "job_id": job_id, "account": account.name}
 
     # ------------------------------------------------------------------ publication
@@ -395,7 +511,7 @@ class Publisher:
             if not self.store.claim(job["id"], slot):
                 continue
             started.append(job["id"])
-            self._inflight[account.name] = self._executors[account.name].submit(self.run_job, account, job)
+            self._inflight[account.name] = self._executor(account.name).submit(self.run_job, account, job)
         return started
 
     def maybe_send_daily_summary(self, now: float | None = None) -> bool:
@@ -541,7 +657,7 @@ class Publisher:
             _, pending = wait_futures(active, timeout=timeout)
             if pending:
                 log.warning("%d publication(s) encore en cours après %.0fs", len(pending), timeout)
-        for ex in self._executors.values():
+        for ex in list(self._executors.values()):
             ex.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------------ état
@@ -570,6 +686,7 @@ class Publisher:
         return {"account": account.name, "platform": account.platform, **res}
 
     def status(self) -> dict:
+        rows = {r["name"]: r for r in self.store.account_rows()}
         now = self.clock()
         sizes = self.store.queue_sizes()
         counts = self.store.counts()
@@ -585,6 +702,9 @@ class Publisher:
             accounts.append({
                 "name": a.name, "platform": a.platform, "enabled": a.enabled, "connected": connected,
                 "tiktok_mode": a.tiktok_mode if a.platform == "tiktok" else None,
+                "profile": rows.get(a.name, {}).get("profile"),
+                "configured": bool(rows.get(a.name, {}).get("configured", 1)),
+                "niche": a.niche,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
                 "pending_review": counts.get(a.name, {}).get("pending_review", 0),
                 "require_approval": self.requires_approval(a),
@@ -895,8 +1015,12 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
     rows = []
     for a in st["accounts"]:
         acc_name = esc(a["name"])
-        actions = [f'<button class="btn" onclick="act(\'/api/accounts/{acc_name}/check\')">Check</button>']
-        if not a["enabled"]:
+        actions = [f'<button class="btn" onclick="act(\'/api/accounts/{acc_name}/check\')">Check</button>',
+                   f'<a class="btn" href="/dashboard/accounts/{acc_name}">Réglages</a>']
+        if not a.get("configured", True):
+            state = (f'à terminer : <a href="/oauth/{acc_name}/start">connecter</a>' if not a["connected"] else
+                     f'<a href="/dashboard/accounts/{acc_name}?setup=1">valider les réglages</a>')
+        elif not a["enabled"]:
             state = "désactivé"
         elif not a["connected"]:
             state = f'<a href="/oauth/{acc_name}/start">connecter</a>'
@@ -915,6 +1039,10 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
             stats = f'<span class="warn">{esc(an_err)}</span>'
         else:
             stats = "ok" if pub.cfg.analytics.enabled and a["connected"] else "—"
+        prof = a.get("profile") or {}
+        who = prof.get("username") or prof.get("display_name")
+        if who:
+            mode_tag += f" <small>@{esc(str(who).lstrip('@'))}</small>"
         rows.append(
             f"<tr><td>{acc_name}{mode_tag}</td><td>{a['platform']}</td><td>{state}</td>"
             f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a.get('pending_review', 0)}</td>"
@@ -1067,6 +1195,15 @@ async function saveClip(ev, clipId){
         "<th>Publiés</th><th>Échecs</th><th>Prochain créneau</th><th>Dernière erreur</th><th>Statistiques</th>"
         "<th>Actions</th></tr>"
         + "".join(rows) + "</table>"
+        + '<form class="filters" onsubmit="return addAccount(this)"><strong>Ajouter un compte :</strong>'
+          '<select name="platform"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option>'
+          '<option value="instagram">Instagram</option></select>'
+          '<input name="name" placeholder="nom (ex. tiktok-fr)" required pattern="[a-z0-9][a-z0-9_-]{1,39}">'
+          '<button class="btn btn-ok" type="submit">Ajouter et connecter</button></form>'
+          "<script>async function addAccount(f){const r=await fetch('/api/accounts',{method:'POST',"
+          "headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.name.value,platform:f.platform.value})});"
+          "const d=await r.json();if(!r.ok){alert(d.detail||'erreur');return false;}location.href=d.connect;return false;}"
+          "</script>"
         + analytics_html
         + "<h2>Clips &amp; jobs</h2>"
         f'<form class="filters" method="get" action="/dashboard">'
@@ -1081,6 +1218,97 @@ async function saveClip(ev, clipId){
     )
 
 
+class AccountCreate(BaseModel):
+    name: str
+    platform: str
+
+
+@app.get("/api/accounts", dependencies=[Depends(check_token)])
+def list_accounts(pub: Publisher = Depends(get_publisher)) -> list[dict]:
+    return [{"name": r["name"], "platform": r["platform"], "settings": r["settings"], "profile": r["profile"],
+             "source": r["source"], "configured": bool(r["configured"]),
+             "connected": platforms.is_connected(AccountConfig.model_validate(r["settings"]), pub.store)}
+            for r in pub.store.account_rows()]
+
+
+@app.post("/api/accounts", dependencies=[Depends(check_token)])
+def create_account(body: AccountCreate, pub: Publisher = Depends(get_publisher)) -> dict:
+    account = pub.create_account(body.name.strip(), body.platform)
+    return {"ok": True, "account": account.name, "connect": f"/oauth/{account.name}/start"}
+
+
+@app.patch("/api/accounts/{name}", dependencies=[Depends(check_token)])
+def patch_account(name: str, changes: dict, pub: Publisher = Depends(get_publisher)) -> dict:
+    return {"ok": True, "settings": pub.update_account(name, changes).model_dump(mode="json")}
+
+
+@app.delete("/api/accounts/{name}", dependencies=[Depends(check_token)])
+def remove_account(name: str, pub: Publisher = Depends(get_publisher)) -> dict:
+    return {"ok": True, "cancelled_jobs": pub.delete_account(name)}
+
+
+SETTINGS_FIELDS = [  # (clé, libellé, type) affichés dans la page de réglages
+    ("enabled", "Actif", "bool"), ("niche", "Niche (thème du compte)", "str"),
+    ("languages", "Langues des clips (vide = toutes)", "list"), ("timezone", "Fuseau horaire", "str"),
+    ("slots", "Créneaux HH:MM (vide = répartis dans la plage)", "list"), ("window", "Plage horaire", "list"),
+    ("max_per_day", "Publications max par jour", "int"), ("require_approval", "Validation avant publication", "bool"),
+    ("caption_suffix", "Ajout aux légendes", "str"),
+]
+PLATFORM_FIELDS = {
+    "youtube": [("privacy", "Confidentialité (public, unlisted, private)", "str")],
+    "tiktok": [("tiktok_mode", "Mode (direct, inbox)", "str"), ("privacy_level", "Visibilité TikTok", "str")],
+    "instagram": [("share_to_feed", "Aussi dans le fil", "bool")],
+}
+
+
+@app.get("/dashboard/accounts/{name}", response_class=HTMLResponse)
+def account_page(name: str, request: Request, setup: int = 0, pub: Publisher = Depends(get_publisher)):
+    if not _is_authenticated(request):
+        return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
+    row = pub.store.account_row(name)
+    if row is None or row["deleted"]:
+        raise HTTPException(404, "compte inconnu")
+    esc = html.escape
+    st = row["settings"]
+    prof = row["profile"] or {}
+    inputs = []
+    for key, label, kind in SETTINGS_FIELDS + PLATFORM_FIELDS.get(row["platform"], []):
+        val = st.get(key)
+        if setup and key == "enabled":
+            val = True
+        if kind == "bool":
+            field = (f'<select name="{key}" data-kind="bool"><option value="true"{" selected" if val else ""}>oui</option>'
+                     f'<option value="false"{"" if val else " selected"}>non</option>'
+                     + ('<option value=""' + (" selected" if val is None else "") + ">réglage global</option>"
+                        if key == "require_approval" else "") + "</select>")
+        else:
+            shown = ", ".join(val) if isinstance(val, (list, tuple)) else ("" if val is None else str(val))
+            field = f'<input name="{key}" data-kind="{kind}" value="{esc(shown)}">'
+        inputs.append(f"<label>{esc(label)}<br>{field}</label>")
+    who = esc(str(prof.get("username") or prof.get("display_name") or "profil non lu").lstrip("@"))
+    head = ("<p><strong>Étape 3/3</strong> : vérifie les réglages préremplis puis enregistre pour activer le "
+            "compte.</p>" if setup else "")
+    return (
+        f"<!doctype html><meta charset=utf-8><title>videocam — {esc(name)}</title>"
+        "<style>body{font:15px system-ui;margin:2rem;max-width:720px}label{display:block;margin:.6rem 0}"
+        "input,select{width:100%;padding:.35rem}.btn{padding:.4rem .8rem;margin-right:.5rem}</style>"
+        f"<p><a href='/dashboard'>← tableau de bord</a></p><h1>{esc(name)} <small>({row['platform']} · @{who})</small></h1>"
+        + head + '<form onsubmit="return save(this)">' + "".join(inputs)
+        + '<button class="btn" type="submit">Enregistrer</button>'
+        f'<a class="btn" href="/oauth/{esc(name)}/start">Reconnecter</a>'
+        '<button class="btn" type="button" onclick="del()">Supprimer le compte</button></form>'
+        "<script>"
+        "function conv(i){const k=i.dataset.kind,v=i.value.trim();if(k==='bool')return v===''?null:v==='true';"
+        "if(k==='int')return parseInt(v,10);if(k==='list')return v?v.split(',').map(x=>x.trim()).filter(Boolean):(i.name==='languages'?null:[]);return v;}"
+        f"async function save(f){{const b={{}};for(const i of f.querySelectorAll('[name]'))b[i.name]=conv(i);"
+        f"const r=await fetch('/api/accounts/{esc(name)}',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(b)}});"
+        "const d=await r.json();if(!r.ok){alert(d.detail||'erreur');return false;}location.href='/dashboard';return false;}"
+        f"async function del(){{if(!confirm('Supprimer {esc(name)} ? Ses clips en attente seront annulés.'))return;"
+        f"const r=await fetch('/api/accounts/{esc(name)}',{{method:'DELETE'}});if(r.ok)location.href='/dashboard';}}"
+        "</script>"
+    )
+
+
 def _redirect_uri(pub: Publisher, platform: str) -> str:
     return f"{pub.cfg.public_base_url.rstrip('/')}/oauth/{platform}/callback"
 
@@ -1091,7 +1319,7 @@ def oauth_start(name: str, request: Request, pub: Publisher = Depends(get_publis
         return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
     account = pub.cfg.account(name)
     if account is None:
-        raise HTTPException(404, "compte inconnu (voir `accounts` dans publisher.yaml)")
+        raise HTTPException(404, "compte inconnu (ajoute-le depuis le tableau de bord)")
     if not platforms.env_ready(account.platform):
         raise HTTPException(400, f"identifiants de l'app {account.platform} absents de l'environnement du VPS")
     state = secrets.token_urlsafe(24)
@@ -1109,10 +1337,20 @@ def oauth_callback(platform: str, code: str = "", state: str = "", error: str = 
         raise HTTPException(400, "state OAuth invalide ou expiré")
     token = platforms.exchange_code(account, code, _redirect_uri(pub, platform))
     pub.store.save_token(account.name, token)
+    try:
+        profile = pub.refresh_profile(account)
+    except platforms.NotProfessionalError as exc:
+        pub.store.delete_token(account.name)  # inutilisable pour publier : on ne garde rien
+        return HTMLResponse(f"<h1>{html.escape(account.name)} non connecté</h1><p>{html.escape(str(exc))}</p>"
+                            '<p><a href="/dashboard">Retour au tableau de bord</a></p>', status_code=400)
     pub.store.resume_account(account.name)
     pub.store.set_analytics_state(account.name, None)  # nouveaux droits : l'ancienne erreur ne vaut plus
+    row = pub.store.account_row(account.name)
+    if row is not None and not row["configured"]:  # ajouté depuis le dashboard : étape 3, les réglages
+        return RedirectResponse(f"/dashboard/accounts/{account.name}?setup=1", status_code=303)
     check = pub.check(account)
-    who = html.escape(str(token.get("username") or account.name))
+    who = html.escape(str((profile or {}).get("username") or (profile or {}).get("display_name")
+                          or token.get("username") or account.name))
     verdict = "✅ prêt à publier" if check["ok"] else "⚠️ connecté mais pas encore utilisable"
     return (f"<h1>{html.escape(account.name)} connecté</h1><p>Compte : {who}</p>"
             f"<p>{verdict} — {html.escape(check['detail'])}</p><p>Tu peux fermer cet onglet.</p>")

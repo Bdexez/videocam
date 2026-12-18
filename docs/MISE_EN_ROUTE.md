@@ -125,10 +125,27 @@ nomme la source.
 
 ## 7. Connexion des comptes et vérification
 
-1. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_DASHBOARD_PASSWORD` (ou `VIDEOCAM_TOKEN`) : chaque compte non connecté a un lien
-   « connecter ». Ouvre-le dans un navigateur connecté au **bon** compte et accepte.
-2. La page de retour vérifie aussitôt le compte (nom, droits, quota) sans rien publier.
-3. Depuis le PC : `videocam check` refait la vérification pour tous les comptes.
+Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le
+tableau de bord, sans toucher au VPS ni redémarrer :
+
+1. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_DASHBOARD_PASSWORD` (ou `VIDEOCAM_TOKEN`).
+2. **Plateforme** : sous la liste des comptes, « Ajouter un compte » : choisis la plateforme, donne un nom court
+   (`tiktok-fr`, `yt-science`…), puis « Ajouter et connecter ».
+3. **Autorisation** : tu arrives sur la page de la plateforme. Ouvre-la dans un navigateur connecté au **bon**
+   compte et accepte. Le profil (pseudo, type de compte) est lu et affiché à côté du nom. Instagram refuse
+   clairement un compte personnel : passe-le en compte Créateur ou Entreprise dans l'appli, puis reconnecte.
+4. **Réglages** : la page « Étape 3/3 » est préremplie (fuseau du VPS, plage 09:00–23:00, max/jour : 4 YouTube,
+   5 TikTok, 4 Instagram). Ajoute la langue et la niche, puis « Enregistrer » : le compte est actif tout de suite.
+
+Le bouton « Réglages » de chaque compte permet ensuite de modifier, désactiver (une publication en cours se termine
+d'abord) ou supprimer le compte (ses clips en attente sont annulés). Depuis le PC, `videocam check` refait la
+vérification de tous les comptes sans rien publier.
+
+Les comptes déclarés dans `publisher.yaml` (`accounts:`) restent acceptés : ils sont importés dans la base au
+démarrage, et le YAML reste leur source tant que tu ne les modifies pas depuis le tableau de bord (ensuite, la
+base l'emporte). Un compte supprimé depuis le tableau de bord n'est pas réimporté. Pour un compte YouTube connecté
+avant cette version, « Reconnecter » une fois ajoute le droit de lecture du nom de la chaîne (`youtube.readonly`).
+TikTok n'affiche que le nom public (`display_name`) : le pseudo demanderait le droit `user.info.profile`.
 
 Statistiques (`analytics.enabled: true` dans `publisher.yaml`) : `videocam check`, `videocam status`, `/api/status`
 et le tableau de bord (colonne « Statistiques ») signalent tout ce qui les empêche, compte par compte :

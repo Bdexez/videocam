@@ -53,6 +53,17 @@ CREATE TABLE IF NOT EXISTS tokens (
     data        TEXT NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts (
+    name        TEXT PRIMARY KEY,
+    platform    TEXT NOT NULL,
+    settings    TEXT NOT NULL,          -- AccountConfig en JSON (réglages modifiables depuis le dashboard)
+    profile     TEXT,                   -- profil lu après connexion : pseudo, type de compte...
+    source      TEXT NOT NULL DEFAULT 'dashboard',   -- yaml | dashboard
+    configured  INTEGER NOT NULL DEFAULT 1,          -- 0 : ajouté depuis le dashboard, réglages à valider
+    deleted     INTEGER NOT NULL DEFAULT 0,          -- supprimé (gardé pour ne pas le réimporter du YAML)
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state       TEXT PRIMARY KEY,
     account     TEXT NOT NULL,
@@ -379,6 +390,50 @@ class Store:
             raw = self._fernet.decrypt(stored.removeprefix(ENC_PREFIX).encode("ascii")).decode("utf-8")
             return json.loads(raw)
         return json.loads(stored)
+
+    # ------------------------------------------------------------------ comptes (source de vérité)
+    def account_rows(self, include_deleted: bool = False) -> list[dict]:
+        rows = self._all("SELECT * FROM accounts" + ("" if include_deleted else " WHERE deleted=0") +
+                         " ORDER BY created_at, name")
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["settings"] = json.loads(d["settings"])
+            d["profile"] = json.loads(d["profile"]) if d["profile"] else None
+            out.append(d)
+        return out
+
+    def account_row(self, name: str) -> dict | None:
+        return next((r for r in self.account_rows(include_deleted=True) if r["name"] == name), None)
+
+    def save_account(self, name: str, platform: str, settings: dict, *, source: str = "dashboard",
+                     configured: bool = True) -> None:
+        now = time.time()
+        self._exec("""INSERT INTO accounts(name, platform, settings, source, configured, deleted, created_at,
+                                           updated_at) VALUES (?,?,?,?,?,0,?,?)
+                      ON CONFLICT(name) DO UPDATE SET platform=excluded.platform, settings=excluded.settings,
+                        source=excluded.source, configured=excluded.configured, deleted=0,
+                        updated_at=excluded.updated_at""",
+                   (name, platform, json.dumps(settings), source, int(configured), now, now))
+
+    def set_account_profile(self, name: str, profile: dict | None) -> None:
+        self._exec("UPDATE accounts SET profile=?, updated_at=? WHERE name=?",
+                   (json.dumps(profile) if profile else None, time.time(), name))
+
+    def mark_account_deleted(self, name: str) -> int:
+        """Supprime un compte : jeton effacé, jobs en attente annulés, ligne gardée (pas de réimport YAML)."""
+        now = time.time()
+        with self._lock:
+            self.conn.execute("UPDATE accounts SET deleted=1, updated_at=? WHERE name=?", (now, name))
+            self.conn.execute("DELETE FROM tokens WHERE account=?", (name,))
+            cur = self.conn.execute(
+                """UPDATE jobs SET status='cancelled', error='compte supprimé', updated_at=?
+                   WHERE account=? AND status IN ('queued','pending_review')""", (now, name))
+            self.conn.commit()
+            return cur.rowcount
+
+    def delete_token(self, account: str) -> None:
+        self._exec("DELETE FROM tokens WHERE account=?", (account,))
 
     def get_token(self, account: str) -> dict | None:
         rows = self._all("SELECT data FROM tokens WHERE account=?", (account,))

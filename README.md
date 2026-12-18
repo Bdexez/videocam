@@ -124,7 +124,8 @@ derrière `deploy/Caddyfile` et `deploy/videocam-publisher.service`.
 | TikTok | App TikTok for Developers, produit Content Posting API (Direct Post) | `https://<vps>/oauth/tiktok/callback` |
 | Instagram | App Meta avec « Instagram API with Instagram Login » ; comptes pro (Créateur ou Entreprise) | `https://<vps>/oauth/instagram/callback` |
 
-2. Mets les identifiants dans le `.env` du VPS et déclare chaque compte dans `publisher.yaml` (`accounts`).
+2. Mets les identifiants dans le `.env` du VPS, puis ajoute les comptes depuis le tableau de bord
+   (plateforme → autorisation → réglages préremplis) ; les `accounts` de `publisher.yaml` restent acceptés.
 3. Ouvre `https://<vps>/dashboard` et connecte-toi avec `VIDEOCAM_DASHBOARD_PASSWORD` (à défaut
    `VIDEOCAM_TOKEN` ; session cookie `HttpOnly`, `Secure`, `SameSite=Lax`, signée par `VIDEOCAM_SIGNING_KEY`,
    5 échecs de connexion par minute et par IP au plus — le secret ne passe jamais dans l'URL). Le tableau de bord affiche un lien

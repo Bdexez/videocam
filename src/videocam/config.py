@@ -450,6 +450,7 @@ class AccountConfig(PlatformSchedule):
     platform: PlatformName
     timezone: str | None = None           # None = celui du publisher
     languages: list[str] | None = None    # ne publie que les clips dans ces langues (None = toutes)
+    niche: str = ""                       # thème du compte (texte libre), pour le routage des clips
     max_age_days: float = Field(default=14, gt=0.0)
     require_approval: bool | None = None  # None = réglage global du publisher
     credit_source: bool | None = None     # None = réglage global

@@ -67,13 +67,16 @@ def _until_pacific_midnight() -> float:
 # =============================================================================== YouTube
 
 YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+# Demandés à la connexion : youtube.readonly en plus pour lire la chaîne connectée (channels.list mine=true).
+# Les rafraîchissements gardent YOUTUBE_SCOPES : un jeton accordé avant n'a que le droit d'upload.
+YOUTUBE_AUTH_SCOPES = [*YOUTUBE_SCOPES, "https://www.googleapis.com/auth/youtube.readonly"]
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 
 def youtube_authorize_url(redirect_uri: str, state: str) -> str:
     params = {"client_id": require_env("YOUTUBE_CLIENT_ID"), "redirect_uri": redirect_uri,
-              "response_type": "code", "scope": " ".join(YOUTUBE_SCOPES), "access_type": "offline",
+              "response_type": "code", "scope": " ".join(YOUTUBE_AUTH_SCOPES), "access_type": "offline",
               "prompt": "consent", "include_granted_scopes": "true", "state": state}
     return f"{GOOGLE_AUTH}?{urlencode(params)}"
 
@@ -552,6 +555,61 @@ def _check_tiktok_inbox(account: AccountConfig, store: Store) -> dict:
         detail += (f" · max_per_day={account.max_per_day} > {TIKTOK_INBOX_MAX_PENDING} brouillons en attente "
                    "permis par TikTok sur 24 h")
     return {"ok": True, "detail": detail}
+
+
+def _youtube_access_token(account: AccountConfig, store: Store) -> str:
+    """Jeton d'accès frais, sans imposer de scopes (ceux accordés à la connexion valent)."""
+    r = httpx.post(GOOGLE_TOKEN, timeout=30, data={
+        "client_id": require_env("YOUTUBE_CLIENT_ID"), "client_secret": require_env("YOUTUBE_CLIENT_SECRET"),
+        "refresh_token": _youtube_refresh_token(account, store), "grant_type": "refresh_token"})
+    if r.status_code >= 400:
+        raise AccountError(f"jeton YouTube refusé : {r.text[:200]}", reconnect=True)
+    return str(r.json()["access_token"])
+
+
+class NotProfessionalError(AccountError):
+    """Compte Instagram personnel : l'API de publication n'accepte que les comptes professionnels."""
+
+    def __init__(self, username: str | None, account_type: str | None):
+        super().__init__(f"le compte Instagram @{username or '?'} n'est pas professionnel ({account_type or 'type inconnu'}) : "
+                         "passe-le en compte Créateur ou Entreprise dans l'appli Instagram, puis reconnecte-le",
+                         reconnect=True)
+        self.username, self.account_type = username, account_type
+
+
+IG_PROFESSIONAL = {"BUSINESS", "MEDIA_CREATOR"}
+
+
+def fetch_profile(account: AccountConfig, store: Store) -> dict:
+    """Profil du compte connecté : {"username", "display_name", "account_type"} (champs absents = None).
+    Instagram : lève NotProfessionalError pour un compte non professionnel."""
+    if account.platform == "youtube":
+        r = httpx.get("https://www.googleapis.com/youtube/v3/channels", timeout=30,
+                      params={"part": "snippet", "mine": "true"},
+                      headers={"Authorization": f"Bearer {_youtube_access_token(account, store)}"})
+        r.raise_for_status()
+        item = (r.json().get("items") or [{}])[0]
+        snip = item.get("snippet") or {}
+        return {"username": snip.get("customUrl"), "display_name": snip.get("title"), "account_type": "channel",
+                "id": item.get("id")}
+    if account.platform == "tiktok":
+        token = _tiktok_access_token(account, store)
+        with httpx.Client(base_url=TIKTOK_API, timeout=30, headers=_tiktok_headers(token)) as c:
+            r = c.get("/v2/user/info/", params={"fields": "open_id,display_name"})
+        r.raise_for_status()
+        user = (r.json().get("data") or {}).get("user") or {}
+        return {"username": None, "display_name": user.get("display_name"), "account_type": None,
+                "id": user.get("open_id")}
+    tok = _instagram_token(account, store)
+    r = httpx.get(f"{IG_GRAPH}/{account.api_version}/me", timeout=30,
+                  params={"fields": "user_id,username,account_type", "access_token": tok["access_token"]})
+    r.raise_for_status()
+    me = r.json()
+    kind = str(me.get("account_type") or "").upper()
+    if kind not in IG_PROFESSIONAL:
+        raise NotProfessionalError(me.get("username"), me.get("account_type"))
+    return {"username": me.get("username"), "display_name": me.get("username"), "account_type": kind,
+            "id": str(me.get("user_id") or "")}
 
 
 def authorize_url(account: AccountConfig, redirect_uri: str, state: str) -> str:
