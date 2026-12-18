@@ -101,7 +101,9 @@ def sample_jumps(path: Path, tone_hz: float | None = None, sample_rate: int = 48
     x = audio_samples(path, sample_rate)
     if x.size < 2:
         return {"max_jump": 0.0, "expected": None, "click_ratio": None}
-    max_jump = float(np.max(np.abs(np.diff(x))))
+    # le lecteur part du silence et y revient : un clip qui commence ou finit en plein son claque aussi
+    edged = np.concatenate([[0.0], x, [0.0]]).astype(np.float32)
+    max_jump = float(np.max(np.abs(np.diff(edged))))
     out: dict = {"max_jump": round(max_jump, 4), "expected": None, "click_ratio": None}
     if tone_hz:
         peak = float(np.max(np.abs(x)))

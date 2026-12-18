@@ -137,7 +137,7 @@ def default_cases() -> list[BenchCase]:
         BenchCase("deux_sources", "deux sources côte à côte, deux visages", _make_side_by_side, clip,
                   _regular_words(1.0, 9.0), _two_faces, {"layout": "auto"}),
         BenchCase("son_coupe", "son pur avec silences, jump-cuts", _make_tone_with_silences,
-                  Clip(0.0, 9.5, "Bench", "", "", [], 90, ""), _spaced_words(), None,
+                  Clip(0.13, 9.37, "Bench", "", "", [], 90, ""), _spaced_words(), None,   # bords en plein son
                   {"layout": "blur", "trim_silences": True}, tone_hz=TONE_HZ),
         BenchCase("faux_plan", "changement de plan 0,25 s après le début", _make_fake_cut,
                   Clip(3.75, 9.75, "Bench", "", "", [], 90, ""), _regular_words(3.75, 9.75), _one_face,
