@@ -15,10 +15,10 @@ from pathlib import Path
 
 import httpx
 
-from . import ingest
+from . import __version__, ingest
 from .align import align_spans
 from .audiocues import audio_envelope, line_cues
-from .config import Channel, LocalSource, SourceOptions, WorkerConfig
+from .config import Channel, LocalSource, SourceOptions, WorkerConfig, merge_central_config, strip_local_keys
 from .db import WorkerDB
 from .hallucinations import clean_transcript
 from .highlights import LLMUsage, select_highlights, sentence_lines
@@ -65,6 +65,77 @@ class Pipeline:
         self._stop = threading.Event()
         self._backlog_checked = 0.0
         self._backlogged = False
+        # config telle qu'écrite dans le config.yaml local : base de la fusion avec la config centrale
+        self._local = cfg.model_dump(mode="json", exclude_unset=True)
+        self.config_version: str | None = None    # version de la config centrale appliquée
+        self.config_error: str | None = None
+        self._config_dirty = True
+        self.activity: dict = {"state": "idle", "since": time.time()}
+        self.last_error: str | None = None
+        self.started_at = time.time()
+
+    def _set_activity(self, state: str, **extra) -> None:
+        self.activity = {"state": state, "since": time.time(), **extra}
+
+    # ------------------------------------------------------------------ PC appairé
+
+    def heartbeat_state(self) -> dict:
+        import platform
+        import socket
+
+        return {"name": socket.gethostname(), "version": __version__, "python": platform.python_version(),
+                **self.activity, "last_error": self.last_error, "config_version": self.config_version,
+                "config_error": self.config_error, "encoder": self.cfg.render.encoder,
+                "unshipped": len(self.db.unshipped_clips()), "started_at": self.started_at}
+
+    def send_heartbeat(self) -> dict | None:
+        if not self.shipper:
+            return None
+        try:
+            answer = self.shipper.heartbeat(self.heartbeat_state())
+        except Exception as exc:
+            log.debug("battement de cœur non envoyé (%s)", exc)
+            return None
+        if self.cfg.shipper.remote_config and answer.get("config_version") != self.config_version:
+            self._config_dirty = True
+        return answer
+
+    def apply_central_config(self) -> bool:
+        """Applique la config centrale du VPS (si elle a changé). La première fois que le VPS n'en a pas,
+        lui propose la config locale, sans les réglages propres à la machine. Renvoie True si elle a changé."""
+        if not (self.shipper and self.cfg.shipper.remote_config and self._config_dirty):
+            return False
+        import yaml
+
+        try:
+            central = self.shipper.central_config()
+            if not central.get("yaml"):
+                self._config_dirty = False
+                if self.shipper.seed_config(yaml.safe_dump(strip_local_keys(self._local), allow_unicode=True,
+                                                           sort_keys=False)):
+                    log.info("config locale proposée comme config centrale sur le tableau de bord")
+                return False
+            if central.get("version") == self.config_version:
+                self._config_dirty = False
+                return False
+            data = yaml.safe_load(central["yaml"]) or {}
+            cfg = WorkerConfig.model_validate(merge_central_config(self._local, data))
+        except Exception as exc:
+            self.config_error = f"config centrale ignorée : {exc}"
+            log.error("%s", self.config_error)
+            self._config_dirty = False
+            return False
+        self.cfg, self.config_version, self.config_error = cfg, central["version"], None
+        if self.shipper:
+            self.shipper.cfg = cfg.shipper
+        self._config_dirty = False
+        log.info("config centrale appliquée (version %s)", self.config_version)
+        return True
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.is_set():
+            self.send_heartbeat()
+            self._stop.wait(max(60.0, self.cfg.shipper.heartbeat_minutes * 60))
 
     def stop(self) -> None:
         """Demande un arrêt propre de la boucle automatique."""
@@ -89,6 +160,7 @@ class Pipeline:
             return []
         self.db.set_video(meta.id, meta.url, "pending", channel=meta.channel, title=meta.title)
         self.db.count_attempt(meta.id)
+        self._set_activity("processing", video=meta.title, url=meta.url)
         media = self.root / "media"
         downloaded: list[Path] = []
         timings = Timings()
@@ -141,6 +213,7 @@ class Pipeline:
             return outputs
         except Exception as exc:
             self.db.set_video(meta.id, meta.url, "failed", error=str(exc)[:2000])
+            self.last_error = f"{meta.title or meta.id} : {exc}"[:500]
             raise
         finally:
             self.db.record_timings(meta.id, timings.stages)
@@ -330,22 +403,28 @@ class Pipeline:
     # ------------------------------------------------------------------ boucle
 
     def run_once(self) -> None:
+        self.apply_central_config()
         self.ship_pending()
         for channel in self.cfg.sources.channels:
             if self._stop.is_set():
                 return
             try:
+                self._set_activity("scan", source=channel.name or channel.url)
                 self.poll_channel(channel)
-            except Exception:
+            except Exception as exc:
+                self.last_error = f"scan de {channel.url} : {exc}"
                 log.exception("échec du scan de %s", channel.url)
         for src in self.cfg.sources.local_dirs:
             if self._stop.is_set():
                 return
             try:
+                self._set_activity("scan", source=str(src.path))
                 self.poll_local(src)
-            except Exception:
+            except Exception as exc:
+                self.last_error = f"scan de {src.path} : {exc}"
                 log.exception("échec du scan de %s", src.path)
         self.ship_pending()
+        self._set_activity("paused_backlog" if self._backlogged else "idle")
 
     def run_forever(self) -> None:
         interval = self.cfg.sources.poll_minutes * 60
@@ -357,6 +436,8 @@ class Pipeline:
 
             for sig in (signal.SIGTERM, signal.SIGINT):
                 prev_handlers[sig] = signal.signal(sig, _handle_signal)
+        if self.shipper and self.cfg.shipper.heartbeat_minutes > 0:
+            threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
         try:
             while not self._stop.is_set():
                 started = time.time()

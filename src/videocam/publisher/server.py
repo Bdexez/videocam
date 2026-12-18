@@ -45,12 +45,20 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from ..config import AccountConfig, PublisherConfig, load_publisher_config
+from ..config import AccountConfig, PublisherConfig, WorkerConfig, load_publisher_config, merge_central_config
 from ..smoke import SMOKE_DESCRIPTION, SMOKE_TITLE
 from . import platforms
 from .notify import Notifier
 from .platforms import AccountError, PermanentError
-from .scheduling import account_texts, due_slot, next_slot_time, niche_matches, priority
+from .scheduling import (
+    account_texts,
+    due_slot,
+    next_slot_time,
+    niche_matches,
+    priority,
+    publications_per_day,
+    stock_forecast,
+)
 from .store import Store
 
 log = logging.getLogger("videocam.publisher")
@@ -62,6 +70,18 @@ API_TOKEN_ENV = "VIDEOCAM_API_TOKEN"                    # jeton Bearer du PC (PO
 DASHBOARD_PASSWORD_ENV = "VIDEOCAM_DASHBOARD_PASSWORD"  # mot de passe du formulaire /login
 SIGNING_KEY_ENV = "VIDEOCAM_SIGNING_KEY"                # clé HMAC des cookies de session et des URLs /media
 LEGACY_TOKEN_ENV = "VIDEOCAM_TOKEN"
+WORKER_TOKEN_PREFIX = "vcw_"                            # jetons des PC appairés (`videocam pair`)
+PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # sans 0/O, 1/I/L : se recopie sans erreur
+PAIRING_TTL_S = 15 * 60
+WORKER_CONFIG_KEY = "worker_config"
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _pairing_key(code: str) -> str:
+    return _token_hash("pair:" + re.sub(r"[^A-Z0-9]", "", code.upper()))
 
 
 def _secret(name: str) -> str:
@@ -275,6 +295,103 @@ class Publisher:
             return None
         self.store.set_account_profile(account.name, profile)
         return profile
+
+    # ------------------------------------------------------------------ PC de rendu (worker)
+    def pairing_code(self) -> dict:
+        raw = "".join(secrets.choice(PAIRING_ALPHABET) for _ in range(8))
+        code = f"{raw[:4]}-{raw[4:]}"
+        expires = self.clock() + PAIRING_TTL_S
+        self.store.add_pairing_code(_pairing_key(code), expires)
+        return {"code": code, "expires_at": expires,
+                "command": f"videocam pair {self.cfg.public_base_url.rstrip('/')} {code}"}
+
+    def pair(self, code: str, name: str) -> dict:
+        if not self.store.consume_pairing_code(_pairing_key(code), self.clock()):
+            raise HTTPException(401, "code d'appairage invalide, déjà utilisé ou expiré : génère-en un nouveau "
+                                     "sur le tableau de bord")
+        token = WORKER_TOKEN_PREFIX + secrets.token_urlsafe(32)
+        worker_id = secrets.token_hex(4)
+        clean = re.sub(r"[^\w.\- ]", "", name)[:60].strip() or "pc"
+        self.store.add_worker(worker_id, clean, _token_hash(token))
+        log.info("PC %s appairé (id %s)", clean, worker_id)
+        return {"worker_id": worker_id, "name": clean, "token": token}
+
+    def legacy_worker(self, name: str) -> dict:
+        """PC qui s'authentifie encore avec le jeton d'API partagé : suivi sous un identifiant dérivé du nom."""
+        clean = re.sub(r"[^\w.\- ]", "", name)[:60].strip() or "pc"
+        worker_id = "legacy-" + re.sub(r"[^a-z0-9]+", "-", clean.lower()).strip("-")[:40]
+        found = self.store.worker(worker_id)
+        if found is None:
+            self.store.add_worker(worker_id, clean, "legacy:" + worker_id)
+            found = self.store.worker(worker_id)
+        assert found is not None
+        return found
+
+    def worker_config(self) -> dict:
+        row = self.store.get_setting(WORKER_CONFIG_KEY)
+        text = row["value"] if row else ""
+        return {"yaml": text, "version": hashlib.sha256(text.encode()).hexdigest()[:12] if text else None,
+                "updated_at": row["updated_at"] if row else None}
+
+    def set_worker_config(self, text: str, *, seed: bool = False) -> dict:
+        """Enregistre la config centrale du PC après l'avoir validée (mêmes règles que config.yaml)."""
+        import yaml
+
+        if seed and self.store.get_setting(WORKER_CONFIG_KEY):
+            return {"seeded": False, **self.worker_config()}
+        try:
+            data = yaml.safe_load(text) or {}
+            if not isinstance(data, dict):
+                raise ValueError("un dictionnaire YAML est attendu")
+            WorkerConfig.model_validate(merge_central_config({}, data))
+        except Exception as exc:
+            raise HTTPException(400, f"config refusée : {exc}") from exc
+        self.store.set_setting(WORKER_CONFIG_KEY, text.strip() + "\n")
+        return {"seeded": seed, **self.worker_config()}
+
+    def workers_status(self, now: float | None = None) -> list[dict]:
+        now = now or self.clock()
+        limit = self.cfg.notifications.worker_offline_minutes * 60
+        return [w | {"online": bool(w["last_seen"]) and now - w["last_seen"] <= limit} for w in self.store.workers()]
+
+    def check_workers(self, now: float | None = None) -> list[str]:
+        """Alerte une fois par absence quand un PC appairé ne donne plus signe de vie."""
+        now = now or self.clock()
+        offline = [w for w in self.workers_status(now) if w["last_seen"] and not w["online"]]
+        if self.cfg.notifications.notify_on_worker_offline:
+            for w in offline:
+                hours = (now - w["last_seen"]) / 3600
+                self.notifier.send(
+                    "worker_offline", f"PC {w['name']} silencieux",
+                    f"Aucun signe de vie depuis {hours:.1f} h : plus de nouveaux clips tant qu'il est arrêté "
+                    "(veille, coupure, plantage ?).",
+                    key=f"offline:{w['id']}:{int(w['last_seen'])}",
+                    details={"worker": w["name"], "last_seen": w["last_seen"]})
+        return [w["id"] for w in offline]
+
+    def check_low_stock(self, now: float | None = None) -> list[str]:
+        """Alerte (une fois par jour et par compte) quand un compte sera à sec sous `low_stock_days`."""
+        now = now or self.clock()
+        st = self.status()
+        online = any(w["online"] for w in st["workers"])
+        low = []
+        for a in st["accounts"]:
+            fc = a["forecast"]
+            if not (a["enabled"] and a["connected"]) or fc["days_left"] is None or fc["dry_at"] is None:
+                continue
+            if fc["days_left"] >= self.cfg.notifications.low_stock_days:
+                continue
+            low.append(a["name"])
+            if self.cfg.notifications.notify_on_low_stock:
+                day = datetime.fromtimestamp(now, ZoneInfo(self.cfg.timezone)).strftime("%Y-%m-%d")
+                when = datetime.fromtimestamp(fc["dry_at"], ZoneInfo(self.cfg.timezone))
+                self.notifier.send(
+                    "low_stock", f"Stock bas sur {a['name']}",
+                    f"{fc['stock']} clip(s) en file, à sec vers le {when:%d/%m %H:%M} ({fc['per_day']}/jour publiés, "
+                    f"{fc['inflow_per_day']}/jour reçus). PC de rendu : {'en ligne' if online else 'hors ligne'}.",
+                    key=f"lowstock:{a['name']}:{day}",
+                    details={"account": a["name"], "forecast": fc, "worker_online": online})
+        return low
 
     def zone(self, account: AccountConfig) -> ZoneInfo:
         return ZoneInfo(account.timezone or self.cfg.timezone)
@@ -746,7 +863,9 @@ class Publisher:
                     last_analytics = now
                 if now - last_purge > 3600:
                     self.purge_media()
+                    self.check_low_stock()
                     last_purge = now
+                self.check_workers()
             except Exception:
                 log.exception("erreur dans la boucle de publication")
             self._stop.wait(self.cfg.poll_seconds)
@@ -791,6 +910,7 @@ class Publisher:
     def status(self) -> dict:
         rows = {r["name"]: r for r in self.store.account_rows()}
         now = self.clock()
+        week = self.store.jobs_created_since(now - 7 * 86400)
         sizes = self.store.queue_sizes()
         counts = self.store.counts()
         accounts, backlogs = [], []
@@ -806,6 +926,10 @@ class Publisher:
                 "name": a.name, "platform": a.platform, "enabled": a.enabled, "connected": connected,
                 "tiktok_mode": a.tiktok_mode if a.platform == "tiktok" else None,
                 "profile": rows.get(a.name, {}).get("profile"),
+                "forecast": stock_forecast(
+                    queued, publications_per_day(a),
+                    week.get(a.name, 0) / max(1.0, min(7.0, (now - rows.get(a.name, {}).get("created_at", 0)) / 86400)),
+                    now),
                 "configured": bool(rows.get(a.name, {}).get("configured", 1)),
                 "niche": a.niche,
                 "app_configured": platforms.env_ready(a.platform), "queued": queued,
@@ -820,7 +944,7 @@ class Publisher:
             })
         # Le PC ralentit seulement quand TOUS les comptes actifs ont assez de stock.
         return {"now": now, "backlog_days": round(min(backlogs), 2) if backlogs else 0.0, "accounts": accounts,
-                "library": self.library_usage()}
+                "library": self.library_usage(), "workers": self.workers_status(now)}
 
 
 # ======================================================================== application FastAPI
@@ -850,6 +974,20 @@ def _is_authenticated(request: Request, authorization: str = "") -> bool:
 
 def check_token(request: Request, authorization: str = Header(default="")) -> None:
     if not _is_authenticated(request, authorization):
+        raise HTTPException(status_code=401, detail="jeton invalide")
+
+
+def _worker_from_token(request: Request, authorization: str, pub: Publisher) -> dict | None:
+    token = (authorization or request.headers.get("authorization", "")).removeprefix("Bearer ").strip()
+    if not token.startswith(WORKER_TOKEN_PREFIX):
+        return None
+    return pub.store.worker_by_token(_token_hash(token))
+
+
+def check_worker(request: Request, authorization: str = Header(default=""),
+                 pub: Publisher = Depends(get_publisher)) -> None:
+    """Routes utiles au PC : jeton du PC appairé (droits limités), ou jeton d'API / session (compatibilité)."""
+    if not (_worker_from_token(request, authorization, pub) or _is_authenticated(request, authorization)):
         raise HTTPException(status_code=401, detail="jeton invalide")
 
 
@@ -913,7 +1051,7 @@ async def _save_upload(file: UploadFile, pub: Publisher) -> str:
     return name
 
 
-@app.post("/api/clips", dependencies=[Depends(check_token)])
+@app.post("/api/clips", dependencies=[Depends(check_worker)])
 async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
                        pub: Publisher = Depends(get_publisher)) -> dict:
     try:
@@ -930,7 +1068,7 @@ async def receive_clip(file: UploadFile = File(...), meta: str = Form(...),
         raise
 
 
-@app.post("/api/accounts/{name}/smoke-upload", dependencies=[Depends(check_token)])
+@app.post("/api/accounts/{name}/smoke-upload", dependencies=[Depends(check_worker)])
 async def smoke_upload(name: str, file: UploadFile = File(...), privacy: str = Form("private"),
                        publish_instagram: bool = Form(False), pub: Publisher = Depends(get_publisher)) -> dict:
     """Upload de test (privé / non répertorié) sur un compte, hors file d'attente. Répond une fois fini."""
@@ -946,7 +1084,7 @@ async def smoke_upload(name: str, file: UploadFile = File(...), privacy: str = F
         (pub.media_dir / file_name).unlink(missing_ok=True)
 
 
-@app.get("/api/status", dependencies=[Depends(check_token)])
+@app.get("/api/status", dependencies=[Depends(check_worker)])
 def status(pub: Publisher = Depends(get_publisher)) -> dict:
     return pub.status()
 
@@ -1012,7 +1150,7 @@ def cancel_job(job_id: int, pub: Publisher = Depends(get_publisher)) -> dict:
     return {"ok": True}
 
 
-@app.get("/api/check", dependencies=[Depends(check_token)])
+@app.get("/api/check", dependencies=[Depends(check_worker)])
 def check_accounts(pub: Publisher = Depends(get_publisher)) -> list[dict]:
     """Vérifie chaque compte actif auprès de sa plateforme, sans rien publier."""
     return [pub.check(a) for a in pub.cfg.accounts if a.enabled]
@@ -1143,13 +1281,16 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
             stats = f'<span class="warn">{esc(an_err)}</span>'
         else:
             stats = "ok" if pub.cfg.analytics.enabled and a["connected"] else "—"
+        fc = a.get("forecast") or {}
+        dry = (f"<br><small>à sec vers le {_fmt_ts(fc['dry_at'], zone)}</small>" if a["enabled"] and fc.get("dry_at")
+               else "")
         prof = a.get("profile") or {}
         who = prof.get("username") or prof.get("display_name")
         if who:
             mode_tag += f" <small>@{esc(str(who).lstrip('@'))}</small>"
         rows.append(
             f"<tr><td>{acc_name}{mode_tag}</td><td>{a['platform']}</td><td>{state}</td>"
-            f"<td>{a['queued']} ({a['backlog_days']} j)</td><td>{a.get('pending_review', 0)}</td>"
+            f"<td>{a['queued']} ({a['backlog_days']} j){dry}</td><td>{a.get('pending_review', 0)}</td>"
             f"<td>{a['counts'].get('done', 0)}</td><td>{a['counts'].get('failed', 0)}</td>"
             f"<td>{_fmt_ts(a['next_slot'], zone)}</td><td>{esc(a['last_error'] or '')}</td>"
             f"<td>{stats}</td><td class=\"acts\">{' '.join(actions)}</td></tr>"
@@ -1294,6 +1435,9 @@ async function saveClip(ev, clipId){
         f"<!doctype html><meta charset=utf-8><title>videocam</title><style>{style}</style>"
         f'<div class="top"><h1>videocam — publication</h1>'
         f'<form method="post" action="/logout"><button class="btn" type="submit">Déconnexion</button></form></div>'
+        + "<p><strong>PC de rendu</strong> : "
+        + (" · ".join(_worker_line(w, st["now"]) for w in st["workers"]) or "aucun PC appairé")
+        + ' · <a href="/dashboard/worker">gérer, appairer, config centrale</a></p>'
         f"<p>Stock minimal : {st['backlog_days']} jour(s) · Bibliothèque : {st['library']['clips']} clip(s), "
         f"{st['library']['bytes'] / 1024 ** 3:.2f} / {st['library']['max_bytes'] / 1024 ** 3:.0f} Go, "
         f"conservés {st['library']['retention_days']:g} jours</p>"
@@ -1321,6 +1465,132 @@ async function saveClip(ev, clipId){
         "<table><tr><th>Aperçu</th><th>Date</th><th>Compte</th><th>État</th><th>Score</th>"
         "<th>Clip &amp; métadonnées</th><th>Actions</th></tr>" + "".join(recent) + "</table>"
         + script
+    )
+
+
+class PairRequest(BaseModel):
+    code: str
+    name: str = "pc"
+
+
+class ConfigBody(BaseModel):
+    yaml: str
+
+
+@app.post("/api/worker/pairing-code", dependencies=[Depends(check_token)])
+def worker_pairing_code(pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.pairing_code()
+
+
+@app.post("/api/worker/pair")
+def worker_pair(body: PairRequest, request: Request, pub: Publisher = Depends(get_publisher)) -> dict:
+    ip = request.client.host if request.client else "inconnue"
+    wait = pub.login_limiter.retry_after(ip)
+    if wait > 0:
+        raise HTTPException(429, f"trop d'essais, réessaie dans {math.ceil(wait)} s")
+    try:
+        return pub.pair(body.code, body.name)
+    except HTTPException:
+        pub.login_limiter.record_failure(ip)
+        raise
+
+
+@app.post("/api/worker/heartbeat")
+def worker_heartbeat(request: Request, state: dict = Body(...), authorization: str = Header(default=""),
+                     pub: Publisher = Depends(get_publisher)) -> dict:
+    worker = _worker_from_token(request, authorization, pub)
+    if worker is None:
+        if not _is_authenticated(request, authorization):
+            raise HTTPException(401, "jeton invalide")
+        worker = pub.legacy_worker(str(state.get("name") or "pc"))
+    pub.store.worker_heartbeat(worker["id"], state, pub.clock())
+    return {"ok": True, "worker_id": worker["id"], "config_version": pub.worker_config()["version"]}
+
+
+@app.get("/api/worker/config", dependencies=[Depends(check_worker)])
+def get_worker_config(pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.worker_config()
+
+
+@app.put("/api/worker/config", dependencies=[Depends(check_token)])
+def put_worker_config(body: ConfigBody, pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.set_worker_config(body.yaml)
+
+
+@app.post("/api/worker/config/seed", dependencies=[Depends(check_worker)])
+def seed_worker_config(body: ConfigBody, pub: Publisher = Depends(get_publisher)) -> dict:
+    return pub.set_worker_config(body.yaml, seed=True)
+
+
+@app.post("/api/workers/{worker_id}/revoke", dependencies=[Depends(check_token)])
+def revoke_worker(worker_id: str, pub: Publisher = Depends(get_publisher)) -> dict:
+    if not pub.store.revoke_worker(worker_id):
+        raise HTTPException(404, "PC inconnu")
+    return {"ok": True}
+
+
+def _ago(ts: float | None, now: float) -> str:
+    if not ts:
+        return "jamais"
+    s = max(0, int(now - ts))
+    return f"il y a {s // 60} min" if s < 3600 else (f"il y a {s // 3600} h" if s < 86400 else f"il y a {s // 86400} j")
+
+
+def _worker_line(w: dict, now: float) -> str:
+    esc = html.escape
+    hb = w.get("heartbeat") or {}
+    if not w["online"]:
+        state = f"<strong>hors ligne</strong> (vu {_ago(w['last_seen'], now)})" if w["last_seen"] else "jamais connecté"
+    elif hb.get("state") == "processing":
+        state = f"en ligne · traite « {esc(str(hb.get('video') or '?'))} »"
+    elif hb.get("state") == "paused_backlog":
+        state = "en ligne · en pause (stock suffisant)"
+    else:
+        state = "en ligne · en attente de vidéos"
+    return f"{esc(w['name'])} : {state}"
+
+
+@app.get("/dashboard/worker", response_class=HTMLResponse)
+def worker_page(request: Request, pub: Publisher = Depends(get_publisher)):
+    if not _is_authenticated(request):
+        return RedirectResponse(f"/login?next={quote(request.url.path, safe='/')}", status_code=303)
+    esc = html.escape
+    now = pub.clock()
+    rows = []
+    for w in pub.workers_status(now):
+        hb = w.get("heartbeat") or {}
+        extra = " · ".join(x for x in (
+            f"version {esc(str(hb['version']))}" if hb.get("version") else "",
+            f"config {esc(str(hb.get('config_version') or 'locale'))}",
+            f"{hb['unshipped']} clip(s) à envoyer" if hb.get("unshipped") else "",
+        ) if x)
+        problems = "".join(f"<br><small>⚠ {esc(str(hb[k]))}</small>" for k in ("config_error", "last_error") if hb.get(k))
+        rows.append(f"<tr><td>{_worker_line(w, now)}<br><small>{extra}</small>{problems}</td>"
+                    f'<td><button class="btn" onclick="revoke(\'{esc(w["id"])}\')">Révoquer</button></td></tr>')
+    cfg = pub.worker_config()
+    return (
+        "<!doctype html><meta charset=utf-8><title>videocam — PC de rendu</title>"
+        "<style>body{font:15px system-ui;margin:2rem;max-width:860px}table{border-collapse:collapse;width:100%}"
+        "td{border-bottom:1px solid #ddd;padding:.5rem}.btn{padding:.4rem .8rem}textarea{width:100%;height:28rem;"
+        "font:13px ui-monospace,monospace}code{background:#f3f3f3;padding:.2rem .4rem}</style>"
+        "<p><a href='/dashboard'>← tableau de bord</a></p><h1>PC de rendu</h1>"
+        + ("<table>" + "".join(rows) + "</table>" if rows else "<p>Aucun PC appairé.</p>")
+        + '<p><button class="btn" onclick="pairCode()">Appairer un PC</button> <span id="pair"></span></p>'
+        "<h2>Config centrale</h2><p>Appliquée par chaque PC à son prochain tour (sources, découpage, rendu…). "
+        "Les réglages propres à une machine restent dans son <code>config.yaml</code> : dossiers locaux, GPU "
+        "(<code>transcribe.device</code>, <code>render.encoder</code>), cookies, musique de fond, adresse du VPS.</p>"
+        f'<p><small>Version : {esc(str(cfg["version"] or "aucune (le premier PC proposera la sienne)"))}</small></p>'
+        f'<textarea id="cfg">{esc(cfg["yaml"])}</textarea>'
+        '<p><button class="btn" onclick="saveCfg()">Enregistrer la config</button> <span id="msg"></span></p>'
+        "<script>"
+        "async function pairCode(){const r=await fetch('/api/worker/pairing-code',{method:'POST'});const d=await r.json();"
+        "document.getElementById('pair').innerHTML='Sur le PC (valable 15 min) : <code>'+d.command+'</code>';}"
+        "async function saveCfg(){const r=await fetch('/api/worker/config',{method:'PUT',headers:{'Content-Type':"
+        "'application/json'},body:JSON.stringify({yaml:document.getElementById('cfg').value})});const d=await r.json();"
+        "document.getElementById('msg').textContent=r.ok?'Enregistrée (version '+d.version+')':(d.detail||'erreur');}"
+        "async function revoke(id){if(!confirm('Révoquer ce PC ? Il devra être réappairé.'))return;"
+        "await fetch('/api/workers/'+id+'/revoke',{method:'POST'});location.reload();}"
+        "</script>"
     )
 
 

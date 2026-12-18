@@ -31,14 +31,51 @@ def _setup_logging(verbose: bool) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def _worker_config(config: Path):
+    """Config du PC ; sans config.yaml, un PC appairé démarre sur les défauts et reçoit la config centrale."""
+    from .config import WorkerConfig, load_worker_config
+
+    if not config.exists() and os.environ.get("VIDEOCAM_VPS_URL"):
+        typer.echo(f"{config} absent : config centrale du VPS utilisée")
+        return WorkerConfig()
+    return load_worker_config(config)
+
+
 @app.command()
 def run(config: Path = ConfigOpt, verbose: bool = False) -> None:
     """Mode automatique : surveille les chaînes, produit les clips et les envoie au VPS en continu."""
-    from .config import load_worker_config
     from .pipeline import Pipeline
 
     _setup_logging(verbose)
-    Pipeline(load_worker_config(config)).run_forever()
+    Pipeline(_worker_config(config)).run_forever()
+
+
+@app.command()
+def pair(vps_url: str = typer.Argument(..., help="adresse du VPS, ex. https://clips.mondomaine.fr"),
+         code: str = typer.Argument(..., help="code affiché sur le tableau de bord (« Appairer un PC »)"),
+         name: str = typer.Option(None, help="nom de ce PC sur le tableau de bord (défaut : nom de la machine)"),
+         env_file: Path = typer.Option(Path(".env"), "--env-file", help="fichier où écrire le jeton du PC")) -> None:
+    """Appaire ce PC au VPS : échange le code du tableau de bord contre un jeton propre à ce PC."""
+    import socket
+
+    from .onboarding import read_env, write_env
+    from .shipper import WORKER_TOKEN_ENV
+    from .shipper import pair as pair_with_vps
+
+    url = vps_url.rstrip("/")
+    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        typer.echo("L'adresse du VPS doit commencer par https:// (le jeton ne doit pas circuler en clair)", err=True)
+        raise typer.Exit(1)
+    try:
+        res = pair_with_vps(url, code, name or socket.gethostname())
+    except Exception as exc:
+        typer.echo(f"Appairage refusé : {exc}", err=True)
+        raise typer.Exit(1) from exc
+    env = read_env(env_file)
+    env[WORKER_TOKEN_ENV], env["VIDEOCAM_VPS_URL"] = res["token"], url
+    write_env(env_file, env)
+    typer.echo(f"PC « {res['name']} » appairé : jeton et adresse du VPS enregistrés dans {env_file}.")
+    typer.echo("Lance `videocam run` : ce PC apparaît sur le tableau de bord et applique la config centrale.")
 
 
 @app.command()
@@ -142,11 +179,10 @@ def preview(
 @app.command()
 def ship(config: Path = ConfigOpt, verbose: bool = False) -> None:
     """Renvoie au VPS les clips pas encore transmis."""
-    from .config import load_worker_config
     from .pipeline import Pipeline
 
     _setup_logging(verbose)
-    typer.echo(f"{Pipeline(load_worker_config(config)).ship_pending()} clip(s) envoyé(s)")
+    typer.echo(f"{Pipeline(_worker_config(config)).ship_pending()} clip(s) envoyé(s)")
 
 
 @app.command()
@@ -174,10 +210,9 @@ def status(config: Path = ConfigOpt) -> None:
     """État du VPS : comptes connectés, files d'attente, prochains créneaux, erreurs."""
     from datetime import datetime
 
-    from .config import load_worker_config
     from .shipper import Shipper
 
-    cfg = load_worker_config(config)
+    cfg = _worker_config(config)
     _print_timings(cfg)
     if not cfg.shipper.vps_url:
         typer.echo("VPS non configuré (shipper.vps_url) : état des comptes indisponible")
@@ -188,6 +223,9 @@ def status(config: Path = ConfigOpt) -> None:
         return datetime.fromtimestamp(ts).strftime("%d/%m %H:%M") if ts else "—"
 
     typer.echo(f"Stock minimal des comptes actifs : {st['backlog_days']} jour(s)")
+    for w in st.get("workers", []):
+        seen = fmt(w["last_seen"]) if w.get("last_seen") else "jamais"
+        typer.echo(f"PC {w['name']} : {'en ligne' if w['online'] else 'hors ligne'} (vu {seen})")
     for a in st["accounts"]:
         if not a["enabled"]:
             state = "désactivé"
@@ -200,6 +238,9 @@ def status(config: Path = ConfigOpt) -> None:
         typer.echo(f"• {a['name']:<14} {a['platform']:<9} {state}")
         typer.echo(f"    en file {a['queued']} ({a['backlog_days']} j) · publiés {a['counts'].get('done', 0)}"
                    f" · échecs {a['counts'].get('failed', 0)} · prochain créneau {fmt(a['next_slot'])}")
+        fc = a.get("forecast") or {}
+        if a["enabled"] and fc.get("dry_at"):
+            typer.echo(f"    à sec vers le {fmt(fc['dry_at'])} ({fc['per_day']}/j publiés, {fc['inflow_per_day']}/j reçus)")
         if a["last_error"]:
             typer.echo(f"    dernière erreur : {a['last_error']}")
         if a.get("analytics_error"):

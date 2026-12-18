@@ -64,6 +64,24 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workers (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,          -- nom de la machine (PC de rendu)
+    token_hash  TEXT NOT NULL UNIQUE,   -- SHA-256 du jeton du PC (le jeton lui-même n'est jamais stocké)
+    created_at  REAL NOT NULL,
+    last_seen   REAL,
+    heartbeat   TEXT,                   -- dernier état envoyé par le PC (JSON)
+    revoked     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    code_hash   TEXT PRIMARY KEY,
+    expires_at  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state       TEXT PRIMARY KEY,
     account     TEXT NOT NULL,
@@ -481,6 +499,62 @@ class Store:
         self._exec("""INSERT INTO tokens(account, data, updated_at) VALUES (?,?,?)
                       ON CONFLICT(account) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
                    (account, self._encode_token(data), time.time()))
+
+    # PC appairés ------------------------------------------------------------
+    def add_pairing_code(self, code_hash: str, expires_at: float) -> None:
+        self._exec("DELETE FROM pairing_codes WHERE expires_at < ?", (time.time(),))
+        self._exec("INSERT OR REPLACE INTO pairing_codes(code_hash, expires_at) VALUES (?,?)", (code_hash, expires_at))
+
+    def consume_pairing_code(self, code_hash: str, now: float) -> bool:
+        """Un code ne sert qu'une fois, et seulement avant son expiration."""
+        with self._lock:
+            row = self.conn.execute("SELECT expires_at FROM pairing_codes WHERE code_hash=?", (code_hash,)).fetchone()
+            self.conn.execute("DELETE FROM pairing_codes WHERE code_hash=?", (code_hash,))
+            self.conn.commit()
+        return row is not None and row["expires_at"] >= now
+
+    def add_worker(self, worker_id: str, name: str, token_hash: str) -> None:
+        self._exec("INSERT INTO workers(id, name, token_hash, created_at) VALUES (?,?,?,?)",
+                   (worker_id, name, token_hash, time.time()))
+
+    def worker(self, worker_id: str) -> dict | None:
+        rows = self._all("SELECT * FROM workers WHERE id=? AND revoked=0", (worker_id,))
+        return dict(rows[0]) if rows else None
+
+    def worker_by_token(self, token_hash: str) -> dict | None:
+        rows = self._all("SELECT * FROM workers WHERE token_hash=? AND revoked=0", (token_hash,))
+        return dict(rows[0]) if rows else None
+
+    def workers(self) -> list[dict]:
+        out = []
+        for r in self._all("SELECT * FROM workers WHERE revoked=0 ORDER BY created_at"):
+            d = dict(r)
+            d["heartbeat"] = json.loads(d["heartbeat"]) if d["heartbeat"] else None
+            d.pop("token_hash", None)
+            out.append(d)
+        return out
+
+    def worker_heartbeat(self, worker_id: str, data: dict, now: float) -> None:
+        self._exec("UPDATE workers SET last_seen=?, heartbeat=? WHERE id=?",
+                   (now, json.dumps(data, ensure_ascii=False), worker_id))
+
+    def revoke_worker(self, worker_id: str) -> bool:
+        return bool(self._exec("UPDATE workers SET revoked=1 WHERE id=? AND revoked=0", (worker_id,)).rowcount)
+
+    def get_setting(self, key: str) -> dict | None:
+        rows = self._all("SELECT value, updated_at FROM settings WHERE key=?", (key,))
+        return {"value": rows[0]["value"], "updated_at": rows[0]["updated_at"]} if rows else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._exec("""INSERT INTO settings(key, value, updated_at) VALUES (?,?,?)
+                      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                   (key, value, time.time()))
+
+    def jobs_created_since(self, since: float) -> dict[str, int]:
+        """Clips arrivés dans la file de chaque compte depuis `since` (hors annulations)."""
+        rows = self._all("""SELECT account, COUNT(*) AS n FROM jobs WHERE created_at >= ? AND status != 'cancelled'
+                            GROUP BY account""", (since,))
+        return {r["account"]: r["n"] for r in rows}
 
     def save_state(self, state: str, account: str) -> None:
         self._exec("INSERT INTO oauth_states(state, account, created_at) VALUES (?,?,?)",

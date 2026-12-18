@@ -44,7 +44,7 @@ Légende : [x] fait · [ ] à faire
 - [ ] créer la clé API Anthropic
 - [ ] créer les apps développeur : Google Cloud (OAuth « Application Web »), TikTok for Developers
       (Content Posting API), Meta (Instagram API with Instagram Login)
-- [ ] remplir le `.env` du VPS
+- [ ] remplir le `.env` du VPS, puis appairer le PC (`videocam pair`, code sur le tableau de bord)
 - [ ] ajouter chaque compte depuis `https://<vps>/dashboard` (« Ajouter un compte » : plateforme → autorisation → réglages)
 - [ ] demander l'audit TikTok (sinon publications privées uniquement) et l'audit / extension de quota YouTube
 - [ ] vérifier les droits sur les sources (tes vidéos, programmes de clipping, autorisations écrites)
@@ -94,7 +94,7 @@ Légende : [x] fait · [ ] à faire
 ## 11. Autonomie : « je n'ai qu'à créer des comptes » (lots 1 → 9)
 - [x] Lot 1 : comptes en base (import auto du YAML), ajout / modification / suppression depuis le dashboard, prise en compte à chaud, profil lu à la connexion
 - [x] Lot 2 : bibliothèque de clips (conservation en jours et en Go) et redistribution vers les nouveaux comptes et les files qui se vident
-- [ ] Lot 3 : config du worker centralisée, appairage, battement de cœur, prévision de stock
+- [x] Lot 3 : config du PC centralisée sur le VPS, appairage (`videocam pair`, jeton dédié), battement de cœur et alerte, prévision de stock par compte
 - [ ] Lot 4 : sources automatiques par niche (droits déclarés obligatoires)
 - [ ] Lot 5 : passe de montage par compte
 - [ ] Lot 6 : garde-fous de publication

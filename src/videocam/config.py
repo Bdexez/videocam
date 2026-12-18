@@ -7,6 +7,7 @@ VIDEOCAM_TOKEN, YOUTUBE_*, TIKTOK_*, INSTAGRAM_*).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -404,6 +405,16 @@ class ShipperConfig(BaseModel):
     platform_limits: dict[str, PlatformLimits] = Field(
         default_factory=lambda: {k: v.model_copy() for k, v in DEFAULT_PLATFORM_LIMITS.items()})
 
+    # Battement de cœur vers le VPS (état du PC dans le tableau de bord, alerte s'il se tait). 0 = désactivé.
+    heartbeat_minutes: float = Field(default=5.0, ge=0.0)
+    remote_config: bool = True            # applique la config centrale éditée sur le tableau de bord du VPS
+
+    @model_validator(mode="after")
+    def _vps_url_from_env(self) -> "ShipperConfig":
+        if not self.vps_url:  # écrit par `videocam pair` dans le .env
+            self.vps_url = os.environ.get("VIDEOCAM_VPS_URL") or None
+        return self
+
     def targets(self, override: list[str] | None = None) -> list[str]:
         return list(override if override is not None else (self.accounts or self.platforms or []))
 
@@ -416,6 +427,59 @@ class WorkerConfig(BaseModel):
     highlights: HighlightsConfig = Field(default_factory=HighlightsConfig)
     render: RenderConfig = Field(default_factory=RenderConfig)
     shipper: ShipperConfig = Field(default_factory=ShipperConfig)
+
+
+# Réglages propres à la machine : la config centrale du VPS ne les remplace jamais (chemins, GPU, VPS).
+WORKER_LOCAL_KEYS: tuple[str, ...] = (
+    "workdir", "sources.local_dirs", "ingest.cookies_file", "transcribe.device", "transcribe.compute_type",
+    "transcribe.align_device", "render.encoder", "render.bg_music", "shipper.vps_url", "shipper.token_env",
+    "shipper.remote_config", "shipper.heartbeat_minutes",
+)
+
+
+def _pop_path(data: dict, dotted: str):
+    *parents, leaf = dotted.split(".")
+    node: object = data
+    for key in parents:
+        node = node.get(key) if isinstance(node, dict) else None
+    if not isinstance(node, dict) or leaf not in node:
+        return None, False
+    return node.pop(leaf), True
+
+
+def _set_path(data: dict, dotted: str, value) -> None:
+    *parents, leaf = dotted.split(".")
+    node = data
+    for key in parents:
+        node = node.setdefault(key, {})
+    node[leaf] = value
+
+
+def _deep_merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = _deep_merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) \
+            else value
+    return out
+
+
+def strip_local_keys(data: dict) -> dict:
+    """Copie de la config sans les réglages propres à la machine (ce qui part dans la config centrale)."""
+    data = json.loads(json.dumps(data, default=str))
+    for key in WORKER_LOCAL_KEYS:
+        _pop_path(data, key)
+    return data
+
+
+def merge_central_config(local: dict, central: dict) -> dict:
+    """Config effective du PC : la config centrale l'emporte, sauf pour les réglages propres à la machine,
+    qui restent ceux du config.yaml local."""
+    merged = _deep_merge(local, strip_local_keys(central))
+    for key in WORKER_LOCAL_KEYS:
+        value, found = _pop_path(json.loads(json.dumps(local, default=str)), key)
+        if found:
+            _set_path(merged, key, value)
+    return merged
 
 
 # --------------------------------------------------------------------------- publisher (VPS)
@@ -503,6 +567,10 @@ class NotificationConfig(BaseModel):
     discord_webhook_url: str | None = None
     telegram_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
     telegram_chat_id: str | None = None
+    notify_on_worker_offline: bool = True
+    worker_offline_minutes: int = Field(default=30, ge=5)   # PC appairé sans battement de cœur depuis N minutes
+    notify_on_low_stock: bool = True
+    low_stock_days: float = Field(default=1.0, gt=0.0)      # alerte quand un compte sera à sec sous N jours
     notify_on_pause: bool = True
     notify_on_failure: bool = True
     notify_on_empty_queue: bool = True

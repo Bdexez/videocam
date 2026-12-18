@@ -123,6 +123,30 @@ publication : `rights: own` (tes vidéos), `clipping_program` (programme de clip
 `permission` (autorisation écrite). Sans ce champ, la config est refusée au démarrage avec un message qui
 nomme la source.
 
+### PC de rendu : appairage
+
+Plus besoin de recopier un jeton du VPS vers le PC. Sur le tableau de bord, « PC de rendu » → « Appairer un PC »
+affiche une commande valable 15 minutes, à lancer une fois dans le dossier du projet sur le PC :
+
+```bash
+videocam pair https://clips.mondomaine.fr K7Q2-M9XD
+```
+
+Elle écrit dans le `.env` du PC un jeton propre à ce PC (`VIDEOCAM_WORKER_TOKEN`, qui ne peut qu'envoyer des clips
+et lire l'état, pas gérer les comptes) et l'adresse du VPS (`VIDEOCAM_VPS_URL`). Un PC se révoque depuis la même
+page. Un PC qui utilise encore `VIDEOCAM_API_TOKEN` ou `VIDEOCAM_TOKEN` continue de marcher.
+
+Ensuite, la page « PC de rendu » montre ce que fait chaque PC (en attente, vidéo en cours, en pause car le stock
+suffit), et tu reçois une alerte s'il se tait plus de 30 minutes. La **config centrale** s'y édite : sources,
+découpage, rendu… Elle est validée avant d'être enregistrée, puis appliquée par chaque PC à son tour suivant. Le
+premier PC appairé y propose sa config locale. Restent dans le `config.yaml` de chaque PC les réglages propres à
+la machine : dossiers locaux, GPU (`transcribe.device`, `render.encoder`), cookies, musique de fond. Un nouveau
+PC peut même démarrer sans `config.yaml` : `videocam pair`, puis `videocam run`.
+
+Le tableau de bord et `videocam status` donnent pour chaque compte une prévision : jours de stock au rythme de
+publication, et date « à sec » si les clips reçus ne suivent pas. Une alerte part (une fois par jour) quand un
+compte sera vide dans moins d'un jour (`notifications.low_stock_days`).
+
 ## 7. Connexion des comptes et vérification
 
 Les apps développeur (§3 à §5) se créent une seule fois. Ensuite, chaque nouveau compte s'ajoute depuis le

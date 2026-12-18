@@ -82,6 +82,20 @@ def priority(score: float, age_hours: float, half_life_hours: float) -> float:
     return score * 0.5 ** (max(0.0, age_hours) / half_life_hours)
 
 
+def publications_per_day(account) -> int:
+    return min(account.max_per_day, len(account.slots)) if account.slots else account.max_per_day
+
+
+def stock_forecast(stock: int, per_day: int, inflow_per_day: float, now: float) -> dict:
+    """Prévision du stock d'un compte : jours couverts au rythme de publication, et date où la file sera
+    vide si les arrivées (clips reçus ou redistribués) ne suivent pas ce rythme (None = la file tient)."""
+    days_left = round(stock / per_day, 2) if per_day > 0 else None
+    net = per_day - inflow_per_day
+    dry_at = now + stock / net * 86400 if per_day > 0 and net > 0 else None
+    return {"stock": stock, "per_day": per_day, "inflow_per_day": round(inflow_per_day, 2),
+            "days_left": days_left, "dry_at": dry_at}
+
+
 def _niche_words(text: str | None) -> set[str]:
     import unicodedata
     plain = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()

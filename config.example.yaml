@@ -114,6 +114,8 @@ shipper:
   vps_url: https://clips.mondomaine.fr
   accounts: []                    # vide = tous les comptes actifs du VPS ; sinon noms ou plateformes
   max_backlog_days: 4             # pause de la production quand tous les comptes ont 4 jours de stock
+  heartbeat_minutes: 5            # état du PC sur le tableau de bord du VPS (0 = désactivé)
+  remote_config: true             # applique la config centrale éditée sur le tableau de bord
   validate_output: true           # vérifie chaque MP4 (1080x1920, H.264 + AAC, durée/taille par plateforme)
   # platform_limits:              # défauts : youtube ≤ 180 s ; tiktok 3-600 s, ≤ 4096 Mo ; instagram 3-900 s, ≤ 300 Mo
   #   tiktok: {min_duration_s: 3, max_duration_s: 180, max_size_mb: 4096}
