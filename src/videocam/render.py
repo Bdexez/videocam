@@ -250,6 +250,47 @@ def cold_open_span(words: list[Word], duration: float, target_s: float = 2.5) ->
     return (round(max(0.0, tail[i].start - 0.05), 3), round(end, 3))
 
 
+def crop_command_lines(keyframes: list[tuple[float, int]], label: str, motion: str = "cut", ease_s: float = 0.25,
+                       fps: float = 30.0, cuts: list[float] | None = None) -> list[tuple[float, int]]:
+    """Commandes sendcmd (t, x) du recadrage. En mode « ease », un déplacement à l'intérieur d'un plan devient
+    un glissement (courbe en S, une commande par image sur `ease_s`) ; sur un changement de plan il reste
+    instantané. Une commande toutes les 1/fps s : c'est ce que ffmpeg applique image par image."""
+    out: list[tuple[float, int]] = []
+    if not keyframes:
+        return out
+    prev = keyframes[0][1]
+    for k, (t, x) in enumerate(keyframes[1:], start=1):
+        nxt = keyframes[k + 1][0] if k + 1 < len(keyframes) else math.inf
+        on_cut = any(abs(t - c) < 0.06 for c in (cuts or []))
+        if motion == "ease" and not on_cut and x != prev:
+            n = max(1, round(ease_s * fps))
+            for i in range(1, n + 1):
+                ti = t + (i - 1) / fps
+                if ti >= nxt - 1e-6:
+                    break
+                u = i / n
+                xi = int(round((prev + (x - prev) * u * u * (3 - 2 * u)) / 2)) * 2
+                out.append((round(ti, 3), xi))
+            if out and out[-1][1] != x:
+                out[-1] = (out[-1][0], x)
+        else:
+            out.append((round(t, 3), x))
+        prev = x
+    return out
+
+
+def max_frame_step(keyframes: list[tuple[float, int]], lines: list[tuple[float, int]],
+                   cuts: list[float] | None = None) -> int:
+    """Plus grand déplacement du cadre d'une image à la suivante, hors changements de plan (bench)."""
+    prev = keyframes[0][1] if keyframes else 0
+    worst = 0
+    for t, x in lines:
+        if not any(abs(t - c) < 0.06 for c in (cuts or [])):
+            worst = max(worst, abs(x - prev))
+        prev = x
+    return worst
+
+
 def remap_time(t: float, kept: list[tuple[float, float]]) -> float:
     """Projette un instant d'origine dans la timeline compactée après jump-cuts."""
     acc = 0.0
@@ -481,16 +522,21 @@ def render_clip(video: Path, clip: Clip, words: list[Word], out: Path, cfg: Rend
     if plan.layout == "crop" and len(plan.keyframes) > 1:
         cmd_name = f"{stem}.cmd"
         tmp_files.append(cmd_name)
-        (work_dir / cmd_name).write_text(
-            "".join(f"{t:.3f} crop@cam x {x};\n" for t, x in plan.keyframes[1:]), encoding="utf-8")
+        (work_dir / cmd_name).write_text("".join(
+            f"{t:.3f} crop@cam x {x};\n"
+            for t, x in crop_command_lines(plan.keyframes, "cam", cfg.motion, cfg.ease_s, cfg.fps, cuts)),
+            encoding="utf-8")
     elif plan.layout == "dynamic":
         for i, seg in enumerate(plan.segments):
             if seg.layout == "crop" and len(seg.keyframes) > 1:
                 cname = f"{stem}.seg{i}.cmd"
                 seg_cmds[i] = cname
                 tmp_files.append(cname)
-                (work_dir / cname).write_text(
-                    "".join(f"{t:.3f} crop@cam{i} x {x};\n" for t, x in seg.keyframes[1:]), encoding="utf-8")
+                seg_cuts = [c - seg.start for c in cuts if c > seg.start]
+                (work_dir / cname).write_text("".join(
+                    f"{t:.3f} crop@cam{i} x {x};\n"
+                    for t, x in crop_command_lines(seg.keyframes, f"cam{i}", cfg.motion, cfg.ease_s, cfg.fps,
+                                                   seg_cuts)), encoding="utf-8")
 
     encoder = detect_encoder(cfg.encoder)
     tmp_out = work_dir / f"{stem}.tmp.mp4"

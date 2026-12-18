@@ -23,6 +23,7 @@ supprimés sauf avec `--keep`. Le rapport JSON va dans `data/bench/<date>.json`.
 | Cas | Ce qu'il exerce |
 |---|---|
 | `visage30` / `visage60` | mire 1080p30 / 1080p60, un visage qui change de place : recadrage crop, coût du 60 i/s |
+| `visage2160` | mire 2160p30 : recadrage depuis une source 4K (coût du décodage, agrandissement < 1) |
 | `deux_sources` | deux sources côte à côte, deux visages qui parlent à tour de rôle : split / dynamic |
 | `son_coupe` | son pur avec silences et mots espacés, jump-cuts actifs : clics aux coupes |
 | `faux_plan` | changement de plan 0,25 s après le début du clip : images de l'autre plan au bord |
@@ -36,6 +37,8 @@ puis son résultat est remplacé par un visage scénarisé, pour que la mise en 
 | total s, ×temps réel | durée de `render_clip`, et rapportée à la durée du clip (< 1 : plus rapide que le temps réel) |
 | suivi de visage, analyse des plans, analyse audio, rendu ffmpeg | secondes par étape |
 | Mo | taille du MP4 |
+| agrand. × | facteur d'agrandissement de l'image source (sortie / hauteur du cadre ; > 1 : image étirée) |
+| saut cadre px | plus grand déplacement du cadre d'une image à la suivante hors changement de plan (`motion`) |
 | LUFS, pic dBTP | loudness intégrée et pic réel (`ebur128`), cible -14 LUFS / -1,5 dBTP |
 | saut max, clic × | plus grand écart entre deux échantillons ; sur `son_coupe`, rapporté à l'écart naturel du sinus (≈ 1 : pas de clic) |
 | Δ A/V s | écart de durée entre pistes audio et vidéo |

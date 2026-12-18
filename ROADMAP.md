@@ -86,6 +86,7 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 0 : chronos par étape dans state.db (`videocam status`) et `videocam bench` (docs/BENCH.md)
 - [x] Lot A1 : coupes précises (point calme, plans, réaction, micro-fondus, garde-fous des jump-cuts)
 - [x] Lot A2 : filtre des hallucinations, alignement forcé (extra), indicateurs audio pour le LLM, cold open / 2 segments
-- [ ] Lot B : cadrage
+- [x] Lot B1 : passages jusqu'en 2160p pour le recadrage (repli auto), glissement du cadre (motion: ease) ; B3 et seuils/diarisation de B5 faits au lot 5
+- [ ] Lot B2 : zoom adaptatif, intervenant actif par corrélation avec l'enveloppe de parole, contenu sans visage (suivi du mouvement, stack)
 - [ ] Lot C : performance
 - [ ] Lot D : contrôle qualité automatique

@@ -54,6 +54,9 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
   d'un même clip, sinon fond flouté ; **changements de plan détectés** (score de scène ffmpeg) : recadrage
   net sur la coupe, suivi réinitialisé, bascules crop/split calées sur les coupes ; **diarisation** audio
   optionnelle (`render.diarization`, pyannote) pour savoir qui parle ;
+- **source en 2160p pour le recadrage** (`ingest.reframe_max_height: 2160`, VP9/AV1 acceptés au-dessus de
+  1080p, repli automatique) : le crop 9:16 n'est plus étiré ×1,78 ; **glissement du cadre** (`render.motion:
+  ease`) au lieu du saut, instantané seulement sur un changement de plan ;
 - **coupes précises** (`render.cut_refine`) : pré/post-roll, coupe au point le plus calme à ±150 ms de la
   frontière du mot (énergie RMS par 10 ms), jamais dans un mot ; un changement de plan à moins de 0,4 s du
   bord devient la coupe (ou la première image du bon plan est figée si un mot est à cheval) ; réaction

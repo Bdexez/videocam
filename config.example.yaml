@@ -25,6 +25,7 @@ sources:
 ingest:
   max_height: 1080
   prefer_avc: true
+  reframe_max_height: 1080        # 2160 : passages en 4K (VP9/AV1) quand on recadre, repli auto en 1080p
   cookies_file: null              # ex. ./cookies.txt si YouTube demande « Sign in to confirm you're not a bot »
   keep_media: false
   download_mode: auto             # auto | sections (seuls les passages retenus) | full
@@ -90,6 +91,8 @@ render:
   jump_min_keep_s: 0.3            # garde-fous : morceau gardé minimal, part coupée maximale, accroche protégée
   jump_max_cut_ratio: 0.35
   jump_protect_hook: true
+  motion: cut                     # cut (saut) | ease (glissement de ease_s dans un plan ; saut sur les coupes)
+  ease_s: 0.25
   cold_open: false                # 2 à 3 s de la chute jouées avant le début du clip
   cold_open_s: 2.5
   # watermark_text: "@MonCompte"  # filigrane discret dans les zones sûres

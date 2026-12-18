@@ -156,7 +156,7 @@ def test_bench_cases_cover_the_spec():
     from videocam.bench import default_cases
 
     names = {c.name for c in default_cases()}
-    assert names == {"visage30", "visage60", "deux_sources", "son_coupe", "faux_plan"}
+    assert names == {"visage30", "visage60", "visage2160", "deux_sources", "son_coupe", "faux_plan"}
 
 
 def test_yunet_download_falls_back_to_lfs_mirror(tmp_path, monkeypatch):

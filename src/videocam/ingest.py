@@ -133,16 +133,20 @@ def download_audio(meta: VideoMeta, out_dir: Path, cfg: IngestConfig) -> Path:
     return path
 
 
-def video_format(cfg: IngestConfig) -> str:
-    h = cfg.max_height
-    avc = f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/" if cfg.prefer_avc else ""
-    return f"{avc}bv*[height<={h}]+ba/b[height<={h}]/b"
+def video_format(cfg: IngestConfig, max_height: int | None = None) -> str:
+    """Sélecteur yt-dlp. Au-dessus de 1080p, YouTube ne propose que du VP9/AV1 : `prefer_avc` ne vaut que
+    jusqu'en 1080p, et la chaîne se termine par le choix habituel ≤ 1080p en repli."""
+    h = max_height or cfg.max_height
+    base = min(h, 1080)
+    avc = f"bv*[height<={base}][vcodec^=avc1]+ba[ext=m4a]/" if cfg.prefer_avc else ""
+    chain = f"{avc}bv*[height<={base}]+ba/b[height<={base}]/b"
+    return f"bv*[height<={h}][height>1080]+ba/{chain}" if h > 1080 else chain
 
 
-def download_video(meta: VideoMeta, out_dir: Path, cfg: IngestConfig) -> Path:
+def download_video(meta: VideoMeta, out_dir: Path, cfg: IngestConfig, max_height: int | None = None) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     opts = _base_opts(cfg) | {
-        "format": video_format(cfg),
+        "format": video_format(cfg, max_height),
         "merge_output_format": "mp4",
         "outtmpl": str(out_dir / f"{meta.id}.video.%(ext)s"),
     }
@@ -183,13 +187,13 @@ class MediaPart:
 
 
 def download_sections(meta: VideoMeta, ranges: list[tuple[float, float]], out_dir: Path,
-                      cfg: IngestConfig) -> list[MediaPart]:
+                      cfg: IngestConfig, max_height: int | None = None) -> list[MediaPart]:
     """Ne télécharge que les plages utiles. yt-dlp passe alors par ffmpeg (`-ss` en entrée + copie) :
     le fichier obtenu démarre exactement à la plage demandée (edit list MP4), à l'image près."""
     out_dir.mkdir(parents=True, exist_ok=True)
     before = {p for p in out_dir.glob(f"{meta.id}.video.*")}
     opts = _base_opts(cfg) | {
-        "format": video_format(cfg),
+        "format": video_format(cfg, max_height),
         "merge_output_format": "mp4",
         "outtmpl": str(out_dir / f"{meta.id}.video.%(section_start)d-%(section_end)d.%(ext)s"),
         "download_ranges": lambda _info, _ydl: [{"start_time": a, "end_time": b} for a, b in ranges],

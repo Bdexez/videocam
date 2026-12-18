@@ -43,8 +43,9 @@ def _speechlike_audio(d: float = SRC_SECONDS) -> list[str]:
             f"aevalsrc='0.25*sin(2*PI*180*t)*(0.6+0.4*sin(2*PI*4*t))*gt(mod(t,2.5),0.3)':s=48000:d={d}"]
 
 
-def _make_mire(dest: Path, fps: int) -> None:
-    _ffmpeg(["-f", "lavfi", "-i", f"testsrc2=s=1920x1080:r={fps}:d={SRC_SECONDS}", *_speechlike_audio(),
+def _make_mire(dest: Path, fps: int, height: int = 1080) -> None:
+    size = f"{height * 16 // 9}x{height}"
+    _ffmpeg(["-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d={SRC_SECONDS}", *_speechlike_audio(),
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac",
              "-shortest", str(dest)])
 
@@ -125,6 +126,7 @@ class BenchCase:
     overrides: dict = field(default_factory=dict)
     tone_hz: float | None = None
     source: Path | None = None
+    face_scale: float = 1.0               # source plus grande que 1080p : visages scénarisés agrandis d'autant
 
 
 def default_cases() -> list[BenchCase]:
@@ -134,6 +136,9 @@ def default_cases() -> list[BenchCase]:
                   _regular_words(1.0, 9.0), _one_face, {"layout": "auto"}),
         BenchCase("visage60", "mire 1080p60, un visage qui se déplace", lambda p: _make_mire(p, 60), clip,
                   _regular_words(1.0, 9.0), _one_face, {"layout": "auto"}),
+        BenchCase("visage2160", "mire 2160p30, un visage qui se déplace (source 4K pour le recadrage)",
+                  lambda p: _make_mire(p, 30, 2160), clip, _regular_words(1.0, 9.0), _one_face, {"layout": "auto"},
+                  face_scale=2.0),
         BenchCase("deux_sources", "deux sources côte à côte, deux visages", _make_side_by_side, clip,
                   _regular_words(1.0, 9.0), _two_faces, {"layout": "auto"}),
         BenchCase("son_coupe", "son pur avec silences, jump-cuts", _make_tone_with_silences,
@@ -151,8 +156,10 @@ def file_case(path: Path, start: float, end: float) -> BenchCase:
 
 
 @contextmanager
-def scripted_faces(script: Callable[[int, float], list[Sample]] | None) -> Iterator[None]:
+def scripted_faces(script: Callable[[int, float], list[Sample]] | None, scale: float = 1.0) -> Iterator[None]:
     """Garde le coût réel du suivi de visage mais remplace son résultat par le scénario du cas."""
+    from dataclasses import replace
+
     from . import render
 
     if script is None:
@@ -162,13 +169,35 @@ def scripted_faces(script: Callable[[int, float], list[Sample]] | None) -> Itera
 
     def patched(video, start, end, model, sample_fps=3.0, src_size=None):
         samples = real(video, start, end, model, sample_fps, src_size=src_size)
-        return script(len(samples), sample_fps)
+        scripted = script(len(samples), sample_fps)
+        if scale == 1.0:
+            return scripted
+        return [Sample(s.t, s.cx * scale if s.cx is not None else None,
+                       [replace(f, cx=f.cx * scale, cy=f.cy * scale, w=f.w * scale, h=f.h * scale) for f in s.faces])
+                for s in scripted]
 
     render.track_faces = patched
     try:
         yield
     finally:
         render.track_faces = real
+
+
+def reframe_metrics(plan, cfg: RenderConfig) -> dict:
+    """Agrandissement de l'image source (sortie / cadre ; > 1 : on étire) et plus grand saut du cadre d'une
+    image à l'autre (px source, hors changement de plan)."""
+    from .render import crop_command_lines, max_frame_step
+
+    if plan.layout in ("crop", "dynamic"):
+        upscale: float | None = cfg.height / plan.crop_h
+    elif plan.layout == "split" and plan.regions:
+        upscale = (cfg.height / 2) / min(r[3] for r in plan.regions)
+    else:
+        upscale = None
+    step = None
+    if plan.layout == "crop" and plan.keyframes:
+        step = max_frame_step(plan.keyframes, crop_command_lines(plan.keyframes, "cam", cfg.motion, cfg.ease_s, cfg.fps))
+    return {"upscale": round(upscale, 2) if upscale else None, "frame_step_px": step}
 
 
 def run_case(case: BenchCase, base: RenderConfig, root: Path, keep: bool = False) -> dict:
@@ -185,7 +214,7 @@ def run_case(case: BenchCase, base: RenderConfig, root: Path, keep: bool = False
     out = root / "out" / f"{case.name}.mp4"
     timings = Timings()
     t0 = time.perf_counter()
-    with scripted_faces(case.faces):
+    with scripted_faces(case.faces, case.face_scale):
         plan = render_clip(src, case.clip, case.words, out, cfg, work_dir=root / "work", models_dir=root / "models",
                            timings=timings)
     total = time.perf_counter() - t0
@@ -196,7 +225,7 @@ def run_case(case: BenchCase, base: RenderConfig, root: Path, keep: bool = False
         "name": case.name, "description": case.description, "layout": plan.layout, "clip_s": round(clip_dur, 3),
         "total_s": round(total, 3), "realtime": round(total / clip_dur, 3), "stages": timings.rounded(),
         "size_mb": round(m["size_bytes"] / 1e6, 3), "first_word_s": round(first_word, 3) if first_word else None,
-        "quality": m,
+        "quality": m, **reframe_metrics(plan, cfg),
     }
     if not keep:
         out.unlink(missing_ok=True)
@@ -228,6 +257,8 @@ COLUMNS = [
     *[(label, (lambda k: lambda r: r["stages"].get(k))(key), "{:.2f}") for key, label in CLIP_STAGES.items()
       if key != "diarization"],
     ("Mo", lambda r: r["size_mb"], "{:.2f}"),
+    ("agrand. ×", lambda r: r.get("upscale"), "{:.2f}"),
+    ("saut cadre px", lambda r: r.get("frame_step_px"), "{}"),
     ("LUFS", lambda r: r["quality"]["lufs"], "{:.1f}"),
     ("pic dBTP", lambda r: r["quality"]["true_peak"], "{:.1f}"),
     ("saut max", lambda r: r["quality"]["max_jump"], "{:.3f}"),
@@ -258,6 +289,7 @@ def format_table(report: dict, markdown: bool = False) -> str:
 
 
 COMPARE = [("total s", "total_s", "{:.2f}"), ("×temps réel", "realtime", "{:.2f}"), ("Mo", "size_mb", "{:.2f}"),
+           ("agrand. ×", "upscale", "{:.2f}"), ("saut cadre px", "frame_step_px", "{}"),
            ("clic ×", "quality.click_ratio", "{:.1f}"), ("plan au bord", "quality.edge_cuts", "{}"),
            ("Δ A/V s", "quality.av_offset", "{:.3f}"),
            ("LUFS", "quality.lufs", "{:.1f}"), ("pic dBTP", "quality.true_peak", "{:.1f}")]

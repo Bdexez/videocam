@@ -98,7 +98,10 @@ class SourcesConfig(BaseModel):
 
 class IngestConfig(BaseModel):
     max_height: int = Field(default=1080, ge=144)
-    prefer_avc: bool = True               # H.264 se décode beaucoup plus vite que l'AV1/VP9
+    prefer_avc: bool = True               # H.264 se décode beaucoup plus vite que l'AV1/VP9 (≤ 1080p)
+    # Passages téléchargés pour un recadrage (crop, split, dynamic) : 2160 évite d'agrandir un crop de 608 px
+    # de large ×1,78 (VP9/AV1 accepté au-dessus de 1080p, repli automatique sur max_height en cas d'échec)
+    reframe_max_height: int = Field(default=1080, ge=144)
     cookies_file: str | None = None       # cookies.txt exporté du navigateur si YouTube bloque
     keep_media: bool = False              # supprime les vidéos sources après rendu
     # "sections" : ne télécharge que les passages retenus (+ marge) ; "full" : vidéo entière ;
@@ -348,6 +351,10 @@ class RenderConfig(BaseModel):
     jump_min_keep_s: float = Field(default=0.3, ge=0.0)          # garde-fous des jump-cuts
     jump_max_cut_ratio: float = Field(default=0.35, gt=0.0, le=1.0)
     jump_protect_hook: bool = True                               # aucune coupe pendant l'accroche
+    # Mouvement du cadre à l'intérieur d'un plan : "cut" = saut instantané, "ease" = glissement de `ease_s`
+    # (le saut reste instantané sur un changement de plan)
+    motion: Literal["cut", "ease"] = "cut"
+    ease_s: float = Field(default=0.25, ge=0.05, le=1.0)
     cold_open: bool = False                                      # 2 à 3 s de la chute jouées avant le début
     cold_open_s: float = Field(default=2.5, ge=2.0, le=3.0)
     # Diarisation audio pour choisir l'intervenant actif (extra `diarize` : pyannote.audio, jeton Hugging Face)

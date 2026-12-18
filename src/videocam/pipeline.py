@@ -152,13 +152,33 @@ class Pipeline:
         if meta.local_path is not None:
             return [MediaPart(Path(meta.local_path))]
         media = self.root / "media"
-        ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, self.cfg.ingest)
-        if ranges:
+        ing = self.cfg.ingest
+        tall = ing.reframe_max_height if self.cfg.render.layout != "blur" and ing.reframe_max_height > ing.max_height \
+            else None
+        ranges = ingest.plan_sections([(c.start, c.end) for c in clips], meta.duration, ing)
+        t0 = time.perf_counter()
+        parts: list[MediaPart] | None = None
+        for height in ([tall, None] if tall else [None]):  # repli : définition habituelle si la 4K échoue
             try:
-                return ingest.download_sections(meta, ranges, media, self.cfg.ingest)
+                if ranges:
+                    try:
+                        parts = ingest.download_sections(meta, ranges, media, ing, max_height=height)
+                    except Exception as exc:
+                        log.warning("%s : téléchargement par sections impossible (%s), vidéo entière", meta.id, exc)
+                if parts is None:
+                    parts = [MediaPart(ingest.download_video(meta, media, ing, max_height=height))]
+                break
             except Exception as exc:
-                log.warning("%s : téléchargement par sections impossible (%s), vidéo entière", meta.id, exc)
-        return [MediaPart(ingest.download_video(meta, media, self.cfg.ingest))]
+                if height is None:
+                    raise
+                log.warning("%s : passages en %dp indisponibles (%s), repli sur %dp", meta.id, height, exc,
+                            ing.max_height)
+        assert parts is not None
+        elapsed = max(1e-3, time.perf_counter() - t0)
+        size_mb = sum(p.path.stat().st_size for p in parts if p.path.exists()) / 1e6
+        log.info("%s : passages téléchargés, %.1f Mo en %.1f s (%.1f Mo/s)", meta.id, size_mb, elapsed,
+                 size_mb / elapsed)
+        return parts
 
     def output_problems(self, path: Path, accounts: list[str]) -> list[str]:
         """Contrôle ffprobe d'un MP4 avant envoi (vide si conforme ou contrôle désactivé)."""
