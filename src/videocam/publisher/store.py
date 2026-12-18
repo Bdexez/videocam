@@ -182,6 +182,13 @@ class Store:
             for key in ("title", "hook", "description", "hashtags"):
                 if key in updates and updates[key] is not None:
                     meta[key] = updates[key]
+            for key in ("youtube_title", "tiktok_caption", "instagram_caption"):
+                if key in updates and updates[key] is not None:
+                    texts = meta.setdefault("texts", {})
+                    if updates[key].strip():
+                        texts[key] = updates[key].strip()
+                    else:
+                        texts.pop(key, None)  # vide : retour à la légende construite depuis titre et description
             self.conn.execute("UPDATE clips SET meta=? WHERE id=?",
                               (json.dumps(meta, ensure_ascii=False), clip_id))
             self.conn.commit()
@@ -322,6 +329,8 @@ class Store:
             d["hook"] = meta.get("hook", "")
             d["description"] = meta.get("description", "")
             d["hashtags"] = meta.get("hashtags", [])
+            d["texts"] = meta.get("texts") or {}
+            d["hook_variants"] = meta.get("hook_variants") or []
             d["result"] = json.loads(d["result"]) if d["result"] else None
             out.append(d)
         return out

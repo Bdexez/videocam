@@ -53,7 +53,7 @@ Légende : [x] fait · [ ] à faire
 - 60 tests automatiques (sécurité publisher, concurrence SQLite, arrêt propre, rendu ffmpeg réel crop/split/dynamique/flou/sans audio/HDR→SDR/jump-cuts/musique avec ducking, chunking longues vidéos, validation humaine `pending_review`, notifications webhooks, analytics, `videocam preview`, migration)
 - téléchargement réel par sections sur YouTube + rendu NVENC 1080x1920 exact à l'image près
 - service publisher lancé via `videocam publisher`, endpoints /health, /api/status, /api/analytics, /login, /dashboard, /oauth
-- non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes)
+- non testé en réel : appel à l'API Claude (client simulé), uploads sur les plateformes (pas de comptes) — à faire avec `videocam smoke llm` / `videocam smoke upload <compte>` (docs/MISE_EN_ROUTE.md §8)
 
 ## 7. Raccourcir la mise en route (ajouté après revue)
 - [x] vérification réelle des comptes connectés sans rien publier (`videocam check`, `/api/check`)
@@ -80,4 +80,4 @@ Légende : [x] fait · [ ] à faire
 - [x] Lot 4 : banc d'évaluation `videocam eval` (jeu d'exemple fictif, guide docs/EVALUATION.md)
 - [x] Lot 5 : recadrage par plans, seuils relatifs, jump-cuts sur les mots + mots de remplissage, diarisation optionnelle
 - [x] Lot 6 : validation ffprobe des MP4, cryptography déclaré, secrets séparés + limite /login, droits par source, services systemd durcis
-- [ ] Lot 7 : textes par plateforme générés dans le même appel
+- [x] Lot 7 : textes par plateforme (titre YouTube, légendes TikTok/Instagram, 2 variantes d'accroche) générés dans le même appel

@@ -738,6 +738,9 @@ class ClipUpdate(BaseModel):
     hook: str | None = None
     description: str | None = None
     hashtags: list[str] | None = None
+    youtube_title: str | None = None       # textes par plateforme ; "" = revenir à titre + description
+    tiktok_caption: str | None = None
+    instagram_caption: str | None = None
 
 
 @app.patch("/api/clips/{clip_id}", dependencies=[Depends(check_token)])
@@ -952,6 +955,7 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
             btns.append(f'<button class="btn" onclick="act(\'/api/jobs/{jid}/retry\')">Réessayer</button>')
 
         tags_str = ", ".join(j.get("hashtags") or [])
+        texts = j.get("texts") or {}
         edit_form = (
             f'<details class="edit"><summary>Éditer</summary>'
             f'<form onsubmit="return saveClip(event, {cid})">'
@@ -959,7 +963,13 @@ def dashboard(request: Request, account: str | None = None, status: str | None =
             f'<input name="hook" value="{esc(j.get("hook") or "")}" placeholder="Accroche (hook)">'
             f'<textarea name="description" rows="2" placeholder="Légende / description">{esc(j.get("description") or "")}</textarea>'
             f'<input name="hashtags" value="{esc(tags_str)}" placeholder="hashtags séparés par virgules">'
-            f'<button class="btn btn-ok" type="submit">Enregistrer</button></form></details>'
+            f'<input name="youtube_title" value="{esc(texts.get("youtube_title", ""))}" placeholder="Titre YouTube">'
+            f'<textarea name="tiktok_caption" rows="2" placeholder="Légende TikTok">{esc(texts.get("tiktok_caption", ""))}</textarea>'
+            f'<textarea name="instagram_caption" rows="2" placeholder="Légende Instagram">'
+            f'{esc(texts.get("instagram_caption", ""))}</textarea>'
+            + (f'<small>Autres accroches : {esc(" · ".join(j.get("hook_variants") or []))}</small>'
+               if j.get("hook_variants") else "")
+            + '<button class="btn btn-ok" type="submit">Enregistrer</button></form></details>'
         )
         recent.append(
             f"<tr><td>{preview}</td><td>{_fmt_ts(j['published_at'] or j['created_at'], zone)}</td>"
@@ -1011,7 +1021,9 @@ async function saveClip(ev, clipId){
   const tags = f.hashtags.value.split(',').map(s=>s.trim()).filter(Boolean);
   const r = await fetch('/api/clips/' + clipId, {
     method:'PATCH', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({title:f.title.value, hook:f.hook.value, description:f.description.value, hashtags:tags})
+    body: JSON.stringify({title:f.title.value, hook:f.hook.value, description:f.description.value, hashtags:tags,
+                          youtube_title:f.youtube_title.value, tiktok_caption:f.tiktok_caption.value,
+                          instagram_caption:f.instagram_caption.value})
   });
   if(!r.ok){ alert('Erreur ' + r.status); return false; }
   location.reload();

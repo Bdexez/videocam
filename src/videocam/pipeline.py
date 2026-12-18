@@ -46,6 +46,9 @@ def clip_meta(meta: VideoMeta, clip: Clip, transcript: Transcript, accounts: lis
         "duration": round(clip.duration, 2), "layout": layout,
         "source_url": source_url, "source_channel": meta.channel or None, "source_title": meta.title,
         "language": transcript.language, "accounts": accounts, "rights": rights,
+        "texts": {k: v for k, v in (("youtube_title", clip.youtube_title), ("tiktok_caption", clip.tiktok_caption),
+                                    ("instagram_caption", clip.instagram_caption)) if v},
+        "hook_variants": clip.hook_variants,
     }
 
 

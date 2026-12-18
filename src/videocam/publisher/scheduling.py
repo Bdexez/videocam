@@ -95,8 +95,13 @@ def _credit(meta: dict, enabled: bool) -> str:
     return f"Source : {meta.get('source_channel') or 'YouTube'} — {meta['source_url']}"
 
 
+def _platform_text(meta: dict, key: str) -> str:
+    """Texte généré pour une plateforme (clips récents), vide pour les clips reçus avant cette option."""
+    return str((meta.get("texts") or {}).get(key) or "").strip()
+
+
 def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = "") -> tuple[str, str, list[str]]:
-    title = meta["title"].replace("<", "").replace(">", "").strip()
+    title = (_platform_text(meta, "youtube_title") or meta["title"]).replace("<", "").replace(">", "").strip()
     if add_shorts_tag and len(title) <= 91:
         title += " #Shorts"
     parts = [meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
@@ -105,8 +110,11 @@ def youtube_texts(meta: dict, add_shorts_tag: bool, credit: bool, suffix: str = 
     return title[:100], description, tags
 
 
-def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = "") -> str:
-    parts = [meta["title"], meta.get("description", ""), _hashtags(meta), suffix, _credit(meta, credit)]
+def social_caption(meta: dict, credit: bool, max_len: int = 2200, suffix: str = "", platform: str = "") -> str:
+    """Légende TikTok / Instagram : texte généré pour la plateforme s'il existe, sinon titre + description."""
+    generated = _platform_text(meta, f"{platform}_caption") if platform else ""
+    head = [generated] if generated else [meta["title"], meta.get("description", "")]
+    parts = [*head, _hashtags(meta), suffix, _credit(meta, credit)]
     return "\n\n".join(p for p in parts if p)[:max_len]
 
 
@@ -115,4 +123,4 @@ def account_texts(account: AccountConfig, meta: dict, default_credit: bool) -> d
     if account.platform == "youtube":
         title, description, tags = youtube_texts(meta, account.add_shorts_tag, credit, account.caption_suffix)
         return {"title": title, "description": description, "tags": tags}
-    return {"caption": social_caption(meta, credit, suffix=account.caption_suffix)}
+    return {"caption": social_caption(meta, credit, suffix=account.caption_suffix, platform=account.platform)}

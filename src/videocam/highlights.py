@@ -9,7 +9,7 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Protocol
 
 from .config import HighlightsConfig, ModelPricing, pricing_for
@@ -96,7 +96,7 @@ def user_text(user: UserContent) -> str:
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 SENTENCE_END = re.compile(r"[.!?…]['\")\]]*$")
-PROMPT_VERSION = "2026-12-grille-v2"   # à changer à chaque modification des prompts (comparaisons `videocam eval`)
+PROMPT_VERSION = "2026-12-textes-v3"   # à changer à chaque modification des prompts (comparaisons `videocam eval`)
 
 CLIP_SCHEMA: dict = {
     "type": "object",
@@ -114,8 +114,13 @@ CLIP_SCHEMA: dict = {
                     "hashtags": {"type": "array", "items": {"type": "string"}},
                     "score": {"type": "integer"},
                     "reason": {"type": "string"},
+                    "youtube_title": {"type": "string"},
+                    "tiktok_caption": {"type": "string"},
+                    "instagram_caption": {"type": "string"},
+                    "hook_variants": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["start", "end", "title", "hook", "description", "hashtags", "score", "reason"],
+                "required": ["start", "end", "title", "hook", "description", "hashtags", "score", "reason",
+                             "youtube_title", "tiktok_caption", "instagram_caption", "hook_variants"],
                 "additionalProperties": False,
             },
         }
@@ -187,7 +192,15 @@ Writing (in {lang}):
 - hook: on-screen text for the first seconds, at most 7 words;
 - description: one or two sentences that make people want to watch, no clickbait lies;
 - hashtags: 3 to 5 relevant tags, without the # sign;
-- reason: one sentence explaining why this moment works.
+- reason: one sentence explaining why this moment works;
+- youtube_title: the YouTube Shorts title, at most 80 characters, searchable (main keyword first), \
+truthful, without hashtags;
+- tiktok_caption: the TikTok caption, at most 150 characters, conversational, may end with a question \
+that invites comments, without hashtags (they are added automatically);
+- instagram_caption: the Instagram Reels caption, one to three sentences (at most 300 characters) that \
+add context or a takeaway, without hashtags;
+- hook_variants: exactly 2 alternative on-screen hooks (at most 7 words each), each with a different \
+angle from hook (question, number, conflict...).
 {extra}"""
 
 RERANK_PROMPT = """You are a senior short-form video editor. Candidate clips were selected separately \
@@ -396,10 +409,12 @@ def refine_clips(raw: list[Clip], transcript: Transcript, cfg: HighlightsConfig)
             continue
         if any(start < r.end and r.start < end for r in refined):
             continue  # chevauche un clip mieux noté
-        refined.append(Clip(start=round(start, 3), end=round(end, 3), title=c.title.strip()[:100],
-                            hook=c.hook.strip(), description=c.description.strip(),
-                            hashtags=[h.lstrip("#").strip() for h in c.hashtags if h.strip()][:5],
-                            score=c.score, reason=c.reason))
+        refined.append(replace(
+            c, start=round(start, 3), end=round(end, 3), title=c.title.strip()[:100], hook=c.hook.strip(),
+            description=c.description.strip(), hashtags=[h.lstrip("#").strip() for h in c.hashtags if h.strip()][:5],
+            youtube_title=c.youtube_title.strip()[:100], tiktok_caption=c.tiktok_caption.strip(),
+            instagram_caption=c.instagram_caption.strip(),
+            hook_variants=[h.strip() for h in c.hook_variants if h.strip()][:2]))
         if len(refined) >= cfg.max_clips:
             break
     return refined
@@ -417,7 +432,11 @@ def parse_clips(payload: str) -> list[Clip]:
             clips.append(Clip(start=float(c["start"]), end=float(c["end"]), title=str(c["title"]),
                               hook=str(c.get("hook", "")), description=str(c.get("description", "")),
                               hashtags=list(c.get("hashtags", [])), score=int(c.get("score", 0)),
-                              reason=str(c.get("reason", ""))))
+                              reason=str(c.get("reason", "")),
+                              youtube_title=str(c.get("youtube_title") or ""),
+                              tiktok_caption=str(c.get("tiktok_caption") or ""),
+                              instagram_caption=str(c.get("instagram_caption") or ""),
+                              hook_variants=[str(h) for h in (c.get("hook_variants") or [])]))
         except (KeyError, TypeError, ValueError):
             continue
     return clips
@@ -474,8 +493,7 @@ def rerank_candidates(candidates: list[Clip], lines: list[tuple[float, float, st
     out = []
     for i, c in enumerate(candidates):
         new_score = scores.get(i, min(c.score, cfg.min_score - 1))  # oublié par le modèle : relégué
-        out.append(Clip(start=c.start, end=c.end, title=c.title, hook=c.hook, description=c.description,
-                        hashtags=c.hashtags, score=max(0, min(100, new_score)), reason=c.reason))
+        out.append(replace(c, score=max(0, min(100, new_score))))
     return out
 
 

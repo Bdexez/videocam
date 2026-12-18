@@ -266,9 +266,14 @@ def smoke_llm(config: Path = ConfigOpt,
         typer.echo(f"⚠ aucun clip retenu au-dessus de min_score ({hl.min_score}) : l'appel a pourtant abouti")
     for i, c in enumerate(res.clips, 1):
         typer.echo(f"  {i}. [{c.start:.1f}–{c.end:.1f} s, {c.duration:.0f} s] score {c.score} — {c.title}")
-        typer.echo(f"     accroche : {c.hook}")
+        typer.echo(f"     accroche : {c.hook}" + (f"  (variantes : {' · '.join(c.hook_variants)})"
+                                                     if c.hook_variants else ""))
         if c.reason:
             typer.echo(f"     raison : {c.reason}")
+        for label, text in (("YouTube", c.youtube_title), ("TikTok", c.tiktok_caption),
+                            ("Instagram", c.instagram_caption)):
+            if text:
+                typer.echo(f"     {label} : {text}")
     typer.echo(f"• tokens : entrée {u.input_tokens} · sortie {u.output_tokens} · "
                f"cache lu {u.cache_read_tokens} · cache écrit {u.cache_creation_tokens}")
     if u.cost_known:

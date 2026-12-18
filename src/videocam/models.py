@@ -78,6 +78,11 @@ class Clip:
     hashtags: list[str]
     score: int
     reason: str
+    # Textes par plateforme (même appel LLM) ; vides pour les anciens clips : légendes construites comme avant
+    youtube_title: str = ""
+    tiktok_caption: str = ""
+    instagram_caption: str = ""
+    hook_variants: list[str] = field(default_factory=list)
 
     @property
     def duration(self) -> float:

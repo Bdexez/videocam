@@ -45,6 +45,9 @@ PC (GPU) — videocam run                                    VPS (HTTPS) — vid
 - **grille de notation explicite** dans le prompt (85+ exceptionnel, 70-84 publiable, 50-69 moyen...),
   cohérente avec `min_score: 70` ; nombre de clips proportionnel à la durée (`minutes_per_clip`) ;
 - providers interchangeables : Anthropic (défaut) ou OpenAI (`provider: openai`, `OPENAI_API_KEY`) ;
+- dans le même appel, des **textes par plateforme** : titre YouTube, légende TikTok, légende Instagram et
+  deux variantes d'accroche (éditables dans le tableau de bord) ; les clips reçus avant gardent les légendes
+  construites depuis titre et description ;
 - ligne éditoriale globale et par source (`extra_instructions`) ;
 - mise en page automatique : suivi de l'**interlocuteur actif** (mouvement zone bouche/visage, seuils
   relatifs à la largeur de la source), **split haut/bas** et **transitions dynamiques crop/split** au sein
@@ -172,7 +175,7 @@ plateformes pénalisent le même contenu republié sur plusieurs comptes.
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | POST | `/api/clips` | réception d'un clip (multipart `file` MP4 validé + `meta`, taille plafonnée) |
-| PATCH | `/api/clips/{id}` | édition rapide titre, hook, description, hashtags |
+| PATCH | `/api/clips/{id}` | édition rapide titre, hook, description, hashtags, textes YouTube / TikTok / Instagram |
 | GET | `/api/status` | comptes, files, créneaux, stock minimal (`backlog_days`) |
 | GET | `/api/check` | vérifie chaque compte auprès de sa plateforme, sans publier |
 | GET | `/api/jobs?status=&account=` | historique, file et clips en `pending_review` |
